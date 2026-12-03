@@ -38,7 +38,7 @@ Read on disk on RigB, buildid 26720422, exe sha256 `b06e8be021b15354d59952db392f
 
 ## Probe 1 run, 2026-12-03 15:31 to 15:40 (buildid 26720422, flat window 1920x1061 on the 60 Hz monitor, Medium*, DLSS Balanced then TAA)
 
-Log kept: `C:\VRLab\evidence\RaymanRetoldVR6-12-03\probe1_run1.log`. Screenshots in the same folder.
+Log kept: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\probe1_run1.log`. Screenshots in the same folder.
 
 **Launch.** Started with the exe directly, the game handed over to Ubisoft Connect, which asked for a log-in; Steve logged in. Steve: launch through Steam Play from now on (`lab.json` launch steam). Steam stays online (Steve). Ubisoft cloud save sync was still on in this run. The run made a new lab slot, `saveslot_1.save` (slot 2); Steve's `saveslot_0.save` was not touched (13:40 timestamp unchanged).
 
