@@ -13,6 +13,11 @@
 //       eyedist <m>    write the engine's stereo eye distance global (metres)
 //       screensize <m> write the engine's stereo screen size global (metres)
 //       state          log the current values of every global the probe knows
+//   probe 2 adds:
+//       snap <name>    copy the game's back buffer at the next Present to C:\VRLab\evidence\RaymanRetoldVR\snaps\<name>.bmp
+//       poke <rva> <b|i|f> <value>   write exe+rva every frame (bisecting engine settings); unpoke <rva|all>
+//       peek <rva> <b|i|f>           log the value at exe+rva
+//   and takes the screen size global from eye distance + 4 (probe 1 decoded the wrong operand)
 //
 // MIT licence, scubasteve2365. Written for the RaymanRetoldVR project, 2026-12-03.
 #include <windows.h>
@@ -25,13 +30,15 @@
 #include <string>
 #include <vector>
 #include <atomic>
+#include <mutex>
+#include "capture.h"
 
 extern "C" uintptr_t g_realVersion[17] = {};
 static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "probe 1 (2026-12-03)";
+static const char* kBuild = "probe 2 (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -39,7 +46,7 @@ static std::string g_gameDir;
 static FILE* g_log;
 static CRITICAL_SECTION g_logLock;
 
-static void Log(const char* fmt, ...) {
+void Log(const char* fmt, ...) {
   if (!g_log) return;
   SYSTEMTIME st; GetLocalTime(&st);
   char buf[2048];
@@ -127,6 +134,27 @@ static std::atomic<int> g_eyeWriteOn{0};  static std::atomic<float> g_eyeWrite{0
 static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0};
 static std::atomic<int> g_stateReq{0};
 
+// ---------------- pokes ----------------
+struct Poke { uint32_t rva; char type; double value; };
+static std::mutex g_pokeLock;
+static std::vector<Poke> g_pokes;
+static void ApplyPokes() {
+  std::lock_guard<std::mutex> l(g_pokeLock);
+  for (auto& p : g_pokes) {
+    uint8_t* a = g_base + p.rva;
+    if (p.type == 'b') *a = (uint8_t)(int)p.value;
+    else if (p.type == 'i') *(int32_t*)a = (int32_t)p.value;
+    else *(float*)a = (float)p.value;
+  }
+}
+static bool RvaOk(uint32_t rva) {
+  // Only the image's writable data, never code.
+  if (rva >= g_imageSize) return false;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(g_base + rva, &mbi, sizeof mbi)) return false;
+  return mbi.State == MEM_COMMIT && (mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) != 0;
+}
+
 // ---------------- frame wrapper ----------------
 using FrameFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 static FrameFn g_origFrame;
@@ -166,6 +194,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
   if (g_scrWriteOn && g_screenSize) *g_screenSize = g_scrWrite;
+  ApplyPokes();
 
   uint64_t r = g_origFrame(appv, a2, a3, a4);
 
@@ -244,6 +273,35 @@ static void HandleCommand(const std::string& line) {
   else if (c == "eyedist") { g_eyeWrite = (float)atof(arg); g_eyeWriteOn = 1; Log("CMD eye distance -> %.4f every frame", (float)atof(arg)); }
   else if (c == "screensize") { g_scrWrite = (float)atof(arg); g_scrWriteOn = 1; Log("CMD screen size -> %.4f every frame", (float)atof(arg)); }
   else if (c == "state") { g_stateReq = 1; }
+  else if (c == "snap") {
+    std::string dir = "C:/VRLab/evidence/RaymanRetoldVR/snaps";
+    CreateDirectoryA("C:/VRLab/evidence/RaymanRetoldVR", nullptr); CreateDirectoryA(dir.c_str(), nullptr);
+    std::string path = dir + "\\" + (a.empty() ? std::string("snap") : a) + ".bmp";
+    std::wstring w(path.begin(), path.end());
+    if (!CaptureReady()) Log("CMD snap: capture not ready yet");
+    else { CaptureSnap(w.c_str()); Log("CMD snap -> %s", path.c_str()); }
+  }
+  else if (c == "poke" || c == "peek") {
+    char rs[32] = {}, ts[8] = {}, vs[32] = {};
+    int n = sscanf(line.c_str(), "%*s %31s %7s %31s", rs, ts, vs);
+    uint32_t rva = (uint32_t)strtoul(rs, nullptr, 16); char t = ts[0];
+    if (n < 2 || (t != 'b' && t != 'i' && t != 'f') || !RvaOk(rva)) { Log("CMD %s refused: %s", cmd, line.c_str()); return; }
+    uint8_t* p = g_base + rva;
+    Log("CMD %s exe+%X now %s %g", cmd, rva, ts, t == 'b' ? (double)*p : t == 'i' ? (double)*(int32_t*)p : (double)*(float*)p);
+    if (c == "poke" && n >= 3) {
+      std::lock_guard<std::mutex> l(g_pokeLock);
+      bool found = false;
+      for (auto& q : g_pokes) if (q.rva == rva) { q.type = t; q.value = atof(vs); found = true; }
+      if (!found) g_pokes.push_back({rva, t, atof(vs)});
+      Log("CMD poke exe+%X <- %s every frame", rva, vs);
+    }
+  }
+  else if (c == "unpoke") {
+    std::lock_guard<std::mutex> l(g_pokeLock);
+    if (a == "all") g_pokes.clear();
+    else { uint32_t rva = (uint32_t)strtoul(arg, nullptr, 16); for (size_t i = 0; i < g_pokes.size(); i++) if (g_pokes[i].rva == rva) { g_pokes.erase(g_pokes.begin() + i); break; } }
+    Log("CMD unpoke %s (%zu left)", arg, g_pokes.size());
+  }
   else if (c == "stopwrites") { g_stereoWrite = -1; g_eyeWriteOn = 0; g_scrWriteOn = 0; Log("CMD stereo writes stopped"); }
   else Log("CMD unknown: %s", line.c_str());
 }
@@ -313,7 +371,9 @@ static DWORD WINAPI StartThread(void*) {
   uint8_t* pEye = FindOnce(sEye);
   if (pEye) {
     g_eyeDist = (float*)RipTarget(pEye + 4, pEye + 8);
-    g_screenSize = (float*)RipTarget(pEye + 12, pEye + 16);
+    float* wrong = (float*)RipTarget(pEye + 12, pEye + 16);
+    g_screenSize = g_eyeDist + 1;  // SET_STEREO_SCREEN_SIZE writes 0x848AFD8, right after the eye distance
+    Log("GLOBAL second operand of EYE_SETUP_BODY is exe+%X (%.4f), not the screen size: not used", (unsigned)((uint8_t*)wrong - g_base), *wrong);
     Log("GLOBAL eye distance exe+%X screen size exe+%X (HOOK_MAP 848AFD4 / 848AFD8) now %.4f / %.4f",
         (unsigned)((uint8_t*)g_eyeDist - g_base), (unsigned)((uint8_t*)g_screenSize - g_base), *g_eyeDist, *g_screenSize);
   }
@@ -329,6 +389,7 @@ static DWORD WINAPI StartThread(void*) {
     Log("HOOK frame call at exe+%X -> frame function exe+%X: %s", (unsigned)(pFrame + 3 - g_base),
         old ? (unsigned)((uint8_t*)old - g_base) : 0, ok ? "in place" : "FAILED");
   } else Log("HOOK frame call NOT FOUND: no tick log this run");
+  CaptureStart();
   CreateThread(nullptr, 0, CommandThread, nullptr, 0, nullptr);
   return 0;
 }

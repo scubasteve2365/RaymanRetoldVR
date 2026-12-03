@@ -1,0 +1,187 @@
+// Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Adapted from RiftApartVR's capture.cpp (same author, MIT).
+//
+// D3D12 side for the lab: finds the game's direct queue and its Present by hooking the system d3d12 and dxgi
+// vtables (never game code), and copies the back buffer to a BMP on request, from the game's own image,
+// so stereo checks do not depend on a desktop screenshot of a scaled window.
+#include <windows.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <MinHook.h>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+#include "capture.h"
+
+extern void Log(const char* fmt, ...);
+
+static ID3D12Device* g_device;
+static std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
+static std::atomic<uint64_t> g_presents{0};
+static std::atomic<bool> g_ready{false};
+
+using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+static ExecuteFn g_origExecute;
+static PresentFn g_origPresent;
+static Present1Fn g_origPresent1;
+
+static std::atomic<std::wstring*> g_snapPath{nullptr};
+
+static void STDMETHODCALLTYPE HookExecute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
+  if (!g_queue.load() && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+    g_queue = q;
+    Log("D3D game direct queue %p", q);
+  }
+  g_origExecute(q, n, lists);
+}
+
+static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, UINT w, UINT h, int format) {
+  FILE* f = _wfopen(path.c_str(), L"wb");
+  if (!f) { Log("SNAP could not open file, errno %d", errno); return; }
+  // 8-bit RGBA or BGRA only; 10-bit formats are unpacked to 8 bits.
+  const bool bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  const bool r10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+  const uint32_t row = w * 3 + (4 - (w * 3) % 4) % 4;
+  BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+  fh.bfType = 0x4d42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + row * h;
+  ih.biSize = sizeof(ih); ih.biWidth = w; ih.biHeight = -static_cast<LONG>(h); ih.biPlanes = 1; ih.biBitCount = 24;
+  fwrite(&fh, sizeof(fh), 1, f); fwrite(&ih, sizeof(ih), 1, f);
+  std::vector<uint8_t> line(row);
+  for (UINT y = 0; y < h; ++y) {
+    const uint8_t* s = data + y * pitch;
+    for (UINT x = 0; x < w; ++x) {
+      uint8_t r, g, b;
+      if (r10) {
+        uint32_t v = *reinterpret_cast<const uint32_t*>(s + x * 4);
+        r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
+      } else if (bgra) { b = s[x * 4]; g = s[x * 4 + 1]; r = s[x * 4 + 2]; }
+      else { r = s[x * 4]; g = s[x * 4 + 1]; b = s[x * 4 + 2]; }
+      line[x * 3] = b; line[x * 3 + 1] = g; line[x * 3 + 2] = r;
+    }
+    fwrite(line.data(), row, 1, f);
+  }
+  fclose(f);
+}
+
+// On the Present thread, before the game's Present: the back buffer holds the finished frame.
+static void Snap(IDXGISwapChain* chain, const std::wstring& path) {
+  ID3D12CommandQueue* q = g_queue.load();
+  if (!q || !g_device) { Log("SNAP no queue yet"); return; }
+  IDXGISwapChain3* c3 = nullptr; ID3D12Resource* res = nullptr;
+  if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&c3))) || FAILED(c3->GetBuffer(c3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&res)))) {
+    Log("SNAP no back buffer"); if (c3) c3->Release(); return;
+  }
+  const D3D12_RESOURCE_DESC d = res->GetDesc();
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT print{}; UINT64 total = 0;
+  g_device->GetCopyableFootprints(&d, 0, 1, 0, &print, nullptr, nullptr, &total);
+  ID3D12CommandAllocator* alloc = nullptr; ID3D12GraphicsCommandList* list = nullptr; ID3D12Fence* fence = nullptr; ID3D12Resource* buf = nullptr;
+  D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+  D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1;
+  bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  bool ok = SUCCEEDED(g_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc))) &&
+            SUCCEEDED(g_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc, nullptr, IID_PPV_ARGS(&list))) &&
+            SUCCEEDED(g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))) &&
+            SUCCEEDED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buf)));
+  if (ok) {
+    D3D12_RESOURCE_BARRIER bar{}; bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bar.Transition.pResource = res;
+    bar.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    bar.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT; bar.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &bar);
+    D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+    dst.pResource = buf; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; dst.PlacedFootprint = print;
+    src.pResource = res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; src.SubresourceIndex = 0;
+    list->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    std::swap(bar.Transition.StateBefore, bar.Transition.StateAfter);
+    list->ResourceBarrier(1, &bar);
+    list->Close();
+    ID3D12CommandList* lists[] = {list};
+    g_origExecute(q, 1, lists);
+    q->Signal(fence, 1);
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    fence->SetEventOnCompletion(1, ev);
+    DWORD wait = WaitForSingleObject(ev, 3000);
+    CloseHandle(ev);
+    void* p = nullptr;
+    if (wait == WAIT_OBJECT_0 && SUCCEEDED(buf->Map(0, nullptr, &p))) {
+      WriteBmp(path, static_cast<uint8_t*>(p), print.Footprint.RowPitch, print.Footprint.Width, print.Footprint.Height, d.Format);
+      buf->Unmap(0, nullptr);
+      Log("SNAP %llux%u format %d present %llu -> %ls", d.Width, d.Height, d.Format, g_presents.load(), path.c_str());
+    } else Log("SNAP wait %lu failed, device removed reason %lx", wait, g_device->GetDeviceRemovedReason());
+  } else Log("SNAP could not make copy objects");
+  if (buf) buf->Release(); if (fence) fence->Release(); if (list) list->Release(); if (alloc) alloc->Release();
+  res->Release(); c3->Release();
+}
+
+static thread_local int t_depth = 0;
+static void OnPresent(IDXGISwapChain* chain) {
+  ++g_presents;
+  if (std::wstring* p = g_snapPath.exchange(nullptr)) { Snap(chain, *p); delete p; }
+}
+
+static HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* s, UINT a, UINT b) {
+  if (t_depth++ == 0) OnPresent(s);
+  HRESULT r = g_origPresent(s, a, b);
+  --t_depth;
+  return r;
+}
+static HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* s, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) {
+  if (t_depth++ == 0) OnPresent(s);
+  HRESULT r = g_origPresent1(s, a, b, p);
+  --t_depth;
+  return r;
+}
+
+static DWORD WINAPI SetupThread(void*) {
+  // Wait until the game has its own device up, then make a throwaway device of ours only to read the vtables.
+  HMODULE d3d = nullptr;
+  for (int i = 0; i < 600 && !(d3d = GetModuleHandleW(L"d3d12.dll")); ++i) Sleep(100);
+  HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+  if (!d3d || !dxgi) { Log("D3D d3d12 or dxgi not loaded"); return 0; }
+  Sleep(5000);
+  using CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+  auto createDevice = reinterpret_cast<CreateDeviceFn>(GetProcAddress(d3d, "D3D12CreateDevice"));
+  ID3D12Device* dev = nullptr;
+  if (!createDevice || FAILED(createDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&dev)))) { Log("D3D no device"); return 0; }
+  D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+  ID3D12CommandQueue* tmp = nullptr;
+  if (FAILED(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&tmp)))) { Log("D3D no queue"); return 0; }
+  void** vt = *reinterpret_cast<void***>(tmp);
+  MH_CreateHook(vt[10], reinterpret_cast<void*>(&HookExecute), reinterpret_cast<void**>(&g_origExecute));
+  Log("D3D ExecuteCommandLists hook %s", MH_StatusToString(MH_EnableHook(vt[10])));
+  using CreateFactoryFn = HRESULT(WINAPI*)(UINT, REFIID, void**);
+  auto create = reinterpret_cast<CreateFactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory2"));
+  IDXGIFactory4* factory = nullptr;
+  if (!create || FAILED(create(0, IID_PPV_ARGS(&factory)))) { Log("D3D no factory"); return 0; }
+  WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.lpszClassName = L"RaymanRetoldVRDummy";
+  RegisterClassW(&wc);
+  HWND wnd = CreateWindowW(wc.lpszClassName, L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, nullptr, nullptr);
+  DXGI_SWAP_CHAIN_DESC1 sd{}; sd.Width = 16; sd.Height = 16; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1;
+  sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  IDXGISwapChain1* chain = nullptr;
+  HRESULT hr = factory->CreateSwapChainForHwnd(tmp, wnd, &sd, nullptr, nullptr, &chain);
+  if (FAILED(hr)) { Log("D3D dummy swapchain failed %lx", hr); return 0; }
+  void** sv = *reinterpret_cast<void***>(chain);
+  MH_CreateHook(sv[8], reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&g_origPresent));
+  MH_CreateHook(sv[22], reinterpret_cast<void*>(&HookPresent1), reinterpret_cast<void**>(&g_origPresent1));
+  Log("D3D Present hooks %s %s", MH_StatusToString(MH_EnableHook(sv[8])), MH_StatusToString(MH_EnableHook(sv[22])));
+  chain->Release(); factory->Release(); DestroyWindow(wnd); tmp->Release(); dev->Release();
+  for (int i = 0; i < 300 && !g_queue.load(); ++i) Sleep(10);
+  if (ID3D12CommandQueue* q = g_queue.load()) q->GetDevice(IID_PPV_ARGS(&g_device));
+  Sleep(1000);
+  Log("D3D game queue %p device %p, presents seen %llu", g_queue.load(), g_device, g_presents.load());
+  g_ready = true;
+  return 0;
+}
+
+void CaptureStart() {
+  MH_Initialize();
+  if (HANDLE t = CreateThread(nullptr, 0, SetupThread, nullptr, 0, nullptr)) CloseHandle(t);
+}
+bool CaptureReady() { return g_ready.load(); }
+void CaptureSnap(const wchar_t* path) {
+  if (std::wstring* old = g_snapPath.exchange(new std::wstring(path))) delete old;
+}
