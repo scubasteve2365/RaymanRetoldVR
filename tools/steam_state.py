@@ -6,8 +6,9 @@ account in Steam offline mode (Steve, 2026-12-03). All three must hold:
 
   1. steam.exe is running
   2. the signed-in account is Steve's (not the VR Lab account)
-  3. Steam is in offline mode (WantsOfflineMode 1, and no "Logged On" in
-     connection_log.txt since steam.exe started)
+  3. Online state is logged only. Steve, 2026-12-03 19:39 UTC: "Im leaving Steam Online, I couldnt' get
+     offline to work right with this title." So online is allowed; never launch while he plays it on RigA,
+     and if Steam shows "logged in on another computer", click Cancel and stop.
 
 Exit code 0 = all pass, 1 = a check failed (do not launch), 2 = could not read state.
 This script only reads files and the process list. It never changes Steam.
@@ -106,8 +107,7 @@ def main():
     if u.get("WantsOfflineMode") == "1":
         lines.append("STEAMSTATE ok   WantsOfflineMode 1")
     else:
-        lines.append(f"STEAMSTATE FAIL WantsOfflineMode {u.get('WantsOfflineMode')} (Steam is set to go online)")
-        ok = False
+        lines.append(f"STEAMSTATE info WantsOfflineMode {u.get('WantsOfflineMode')} (online, allowed by Steve 2026-12-03)")
 
     # connection_log: any "Logged On" since steam.exe started means it is online now.
     try:
@@ -124,8 +124,7 @@ def main():
                 last_on = ln
         lines.append(f"STEAMSTATE info connection_log last line: {last_line[:160]}")
         if last_on:
-            lines.append(f"STEAMSTATE FAIL connection_log shows Steam logged on since it started: {last_on[:160]}")
-            ok = False
+            lines.append(f"STEAMSTATE info online: logged on since it started: {last_on[:160]}")
         else:
             lines.append("STEAMSTATE ok   connection_log: no logon since steam.exe started")
     except Exception as e:
