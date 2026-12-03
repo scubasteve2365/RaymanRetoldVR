@@ -38,7 +38,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "probe 2b (2026-12-03)";
+static const char* kBuild = "probe 2c (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -282,6 +282,11 @@ static void HandleCommand(const std::string& line) {
     else { CaptureSnap(w.c_str()); Log("CMD snap -> %s", path.c_str()); }
   }
   else if (c == "trace") { CaptureTrace(atoi(arg) > 0 ? atoi(arg) : 1); Log("CMD trace copies for %d frames", atoi(arg) > 0 ? atoi(arg) : 1); }
+  else if (c == "grabeyes") {
+    std::string path = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (a.empty() ? std::string("eyes") : a);
+    std::wstring w(path.begin(), path.end());
+    CaptureGrabEyes(w.c_str()); Log("CMD grab both eyes of the next frame -> %s_0/_1.bmp", path.c_str());
+  }
   else if (c == "grabcopy") {
     char ns[64] = {}; int k = 0;
     sscanf(line.c_str(), "%*s %d %63s", &k, ns);

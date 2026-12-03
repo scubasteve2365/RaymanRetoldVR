@@ -15,6 +15,7 @@
 #include <vector>
 #include <mutex>
 #include <cmath>
+#include <cstring>
 #include "capture.h"
 
 extern void Log(const char* fmt, ...);
@@ -47,6 +48,10 @@ struct Grab { ID3D12Resource* buf = nullptr; D3D12_PLACED_SUBRESOURCE_FOOTPRINT 
 static std::mutex g_grabLock;
 static std::vector<Grab> g_grabs;
 static std::wstring g_grabName;
+static std::atomic<int> g_eyeReq{0};     // set by command, turned into g_eyeArmed at the next Present
+static std::atomic<int> g_eyeArmed{0};   // number of eye copies still to grab this frame
+static std::wstring g_eyeName;
+static int g_eyeSeen;
 
 static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {
   if (!r) { snprintf(out, n, "%s null", what); return; }
@@ -63,8 +68,18 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
     char a[200], b[200]; DescLine("src", src, a, sizeof a); DescLine("dst", dst, b, sizeof b);
     Log("COPY %s #%d list %p %s | %s", kind, idx, list, a, b);
   }
-  if (g_grabArmed.load() && idx == g_grabIndex.load() && g_device) {
-    g_grabArmed = 0;
+  bool eyeGrab = false;
+  std::wstring eyePath;
+  if (g_eyeArmed.load() > 0 && strcmp(kind, "resource") == 0 && src) {
+    D3D12_RESOURCE_DESC sd = src->GetDesc();
+    if (sd.Width == d.Width && sd.Height == d.Height) {
+      eyeGrab = true;
+      eyePath = g_eyeName + L"_" + std::to_wstring(g_eyeSeen++) + L".bmp";
+      g_eyeArmed--;
+    }
+  }
+  if (eyeGrab || (g_grabArmed.load() && idx == g_grabIndex.load() && g_device)) {
+    if (!eyeGrab) g_grabArmed = 0;
     Grab g; UINT64 total = 0; g.format = d.Format;
     g_device->GetCopyableFootprints(&d, 0, 1, 0, &g.print, nullptr, nullptr, &total);
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
@@ -80,7 +95,7 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
     g_origCopyRegion(list, &to, 0, 0, 0, &from, nullptr);
     std::swap(bar.Transition.StateBefore, bar.Transition.StateAfter);
     list->ResourceBarrier(1, &bar);
-    g.path = g_grabName; g.at = g_presents.load();
+    g.path = eyeGrab ? eyePath : g_grabName; g.at = g_presents.load();
     Log("GRAB big copy #%d (%s) recorded into list %p, dst %llux%u fmt %d", idx, kind, list, d.Width, d.Height, d.Format);
     std::lock_guard<std::mutex> l(g_grabLock); g_grabs.push_back(g);
   }
@@ -202,6 +217,8 @@ static thread_local int t_depth = 0;
 static void OnPresent(IDXGISwapChain* chain) {
   ++g_presents;
   int idx = g_copyIndex.exchange(0);
+  if (g_eyeArmed.load() > 0) { Log("EYES frame ended with %d eye copies not seen", g_eyeArmed.load()); g_eyeArmed = 0; }
+  if (g_eyeReq.exchange(0)) { g_eyeSeen = 0; g_eyeArmed = 2; Log("EYES armed at present %llu", g_presents.load()); }
   if (g_traceFrames.load() > 0) { Log("COPY frame end, %d big copies, present %llu", idx, g_presents.load()); g_traceFrames--; }
   {
     std::lock_guard<std::mutex> l(g_grabLock);
@@ -298,3 +315,4 @@ void CaptureSnap(const wchar_t* path) {
 
 void CaptureTrace(int frames) { g_traceFrames = frames; }
 void CaptureGrabCopy(int index, const wchar_t* path) { g_grabName = path; g_grabIndex = index; g_grabArmed = 1; }
+void CaptureGrabEyes(const wchar_t* base) { g_eyeName = base; g_eyeReq = 1; }

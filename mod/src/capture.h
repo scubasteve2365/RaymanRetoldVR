@@ -9,3 +9,5 @@ void CaptureSnap(const wchar_t* path);
 void CaptureTrace(int frames);
 // Grabs the destination of the index-th such copy of a frame (counted from a Present), right after the copy.
 void CaptureGrabCopy(int index, const wchar_t* path);
+// Grabs both per-eye copies (CopyResource of a full-size image) of the next frame to <base>_0.bmp and <base>_1.bmp.
+void CaptureGrabEyes(const wchar_t* base);
