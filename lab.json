@@ -1,0 +1,26 @@
+{
+  "name": "RaymanRetoldVR",
+  "steam_appid": 4084710,
+  "game_dir": "E:\\SteamLibrary\\steamapps\\common\\Rayman Legends Retold",
+  "exe": "RaymanLegendsRetold_steam.exe",
+  "launch": "exe",
+  "launch_timeout_s": 240,
+  "xr_runtime_json": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\steamxr_win64.json",
+  "log": "RaymanRetoldVR.log",
+  "command_file": "vrlab_command.txt",
+  "_setup_note": "Filled in 2026-12-03 from steamapps\\appmanifest_4084710.acf (buildid 26720422) and the folder. Exe facts in RE_NOTES.md. Launch only through tools\\launch.py, which runs tools\\steam_state.py first and refuses unless Steam is on Steve's account in offline mode.",
+  "_account_note": "Excluded from Steam Family sharing: RigB is signed in to Steve's own Steam account, in Steam offline mode, for this game (exception for this game only, Steve 2026-12-03). Denuvo Anti-Tamper (5 machine activations a day) and a Ubisoft account. If launching the exe directly makes it restart through Steam or Ubisoft Connect and lose XR_RUNTIME_JSON, try launch steam and say so in RE_NOTES.md.",
+  "_proxy_note": "Proxy is version.dll (a static import of the exe, not a KnownDLL, not used by Streamline or the Ubisoft loader). It chain-loads version_chain.dll if present.",
+  "_saves_note": "Saves and settings are Ubisoft Connect saves: C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\savegames\\7dba4ac9-5dc5-4793-82ef-dba02957f990\\5731 (saveslot_0.save, usersettings.save, usersettingsLocal.save, cloudid.save). Outside the game folder and Documents, so the RigA watcher cannot fetch them as it stands.",
+  "deploy": [
+    {"from": "build\\version.dll", "to": "version.dll"}
+  ],
+  "riga": {
+    "drop": "\\\\STEVE-OFFICE\\VRDrop",
+    "game": "RaymanRetoldVR",
+    "files": [
+      {"from": "build\\version.dll", "name": "version.dll"}
+    ],
+    "documents_folder": ""
+  }
+}
