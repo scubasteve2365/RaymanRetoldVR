@@ -15,6 +15,14 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 1. `py -3.12 C:\VRLab\games\RaymanRetoldVR\tools\launch.py` (runs the Steam check, logs it to `C:\VRLab\evidence\RaymanRetoldVR\steam_state.log`, then `lab.py RaymanRetoldVR launch`).
 2. Build: `C:\VRLab\games\RaymanRetoldVR\mod\build.bat`, then `lab.py RaymanRetoldVR deploy`.
 
+## Saves
+
+- RigB folder: `C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\savegames\7dba4ac9-5dc5-4793-82ef-dba02957f990\5731\`. Progress is `saveslot_0.save`; settings are `usersettings.save` and `usersettingsLocal.save` (leave RigB's own when copying); `cloudid.save` is Ubisoft cloud bookkeeping (leave RigB's own).
+- The folder is named by Ubisoft account id, not Steam id, so with the same Ubisoft account on both rigs nothing is renamed. RigA's folder: same path expected, **not verified**.
+- Steve's copy command on RigA (PowerShell), not run yet:
+  `robocopy "C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\savegames\7dba4ac9-5dc5-4793-82ef-dba02957f990\5731" "\\STEVE-OFFICE\VRDrop\_saves\RaymanRetoldVR\2026-12-03" saveslot_*.save`
+- Install on RigB: game closed, back up the RigB folder to `C:\VRLab\backups\RaymanRetoldVR\saves_<date>_<time>\`, copy `saveslot_*.save` in. Ubisoft cloud sync must be off on RigB first. Loading his save on RigB: not proven yet.
+
 ## Phase 1 item table (first pass from the brief, section 6)
 
 | Phase 1 item | Status | Why |
