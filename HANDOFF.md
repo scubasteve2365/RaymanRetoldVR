@@ -31,7 +31,7 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 |---|---|---|
 | Native stereo solved | Applies | Engine has its own Stereo3D path (HOOK_MAP); first test in the feasibility evening |
 | DLSS in both eyes (only if the gate needs it) | Applies, likely needed | Streamline in the folder; `Gfx_DLSS::UpscaleInternal` takes the view |
-| VSync off, frame limits off, mod's own cap | Decided (Steve 2026-12-03) | Mod writes the limit globals to the headset rate, game keeps its fixed 1/60 tick with blending, unless the blending looks obviously blurry in the headset. Measured speed 1.000 at 72 |
+| VSync off, frame limits off, mod's own cap | Decided (Steve 2026-12-03) | Mod writes the limit globals to the OpenXR runtime's display rate (72, 90, whatever the headset reports; Steve 2026-12-03), game keeps its fixed 1/60 tick with blending, unless the blending looks obviously blurry in the headset. Measured speed 1.000 at 72 |
 | Six VR-unfriendly effects off | Applies | AO, SSR, motion blur, chromatic aberration, bloom are engine settings; film grain not registered. Menu not seen yet |
 | Ray-traced reflections | **Needs Steve** | Recommend off on RigB |
 | RigB starting settings (about Medium, DLSS Balanced) | Applies | |
