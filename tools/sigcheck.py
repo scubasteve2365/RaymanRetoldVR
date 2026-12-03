@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Signature check for Rayman Legends Retold VR (HOOK_MAP.md).
+
+Loads the game exe, scans every executable section (picked by section
+flags, not by name) and prints how many times each signature matches.
+Every row must show exactly 1.
+
+Usage:
+    py -3.12 tools\\sigcheck.py [path to RaymanLegendsRetold_steam.exe]
+
+Two kinds of rows:
+  SIG  a byte pattern, ?? is a wildcard (displacements and call targets).
+  STR  a text string that must exist once in the data sections and be
+       referenced by exactly one "lea reg, [rip+x]" in the code.
+
+Read only. Needs only the Python standard library.
+"""
+import hashlib
+import mmap
+import struct
+import sys
+
+DEFAULT_EXE = r"E:\SteamLibrary\steamapps\common\Rayman Legends Retold\RaymanLegendsRetold_steam.exe"
+
+IMAGE_SCN_CNT_CODE = 0x00000020
+IMAGE_SCN_MEM_EXECUTE = 0x20000000
+
+# name, pattern. Addresses in HOOK_MAP.md are for build 26720422.
+SIGS = [
+    # --- frame limiter and VSync (application main loop) ---
+    ("LIMIT_REQUEST",
+     "C5 FA 10 15 ?? ?? ?? ?? C5 FA 10 0D ?? ?? ?? ?? 48 8B 06 C6 44 24 20 00 48 89 F1 41 B1 01 FF 50 48"),
+    ("LIMIT_GAME_60_WRITE",
+     "C7 05 ?? ?? ?? ?? 00 00 70 42 C7 05 ?? ?? ?? ?? 00 00 70 42 C6 05 ?? ?? ?? ?? 00"),
+    ("LIMIT_WAIT",
+     "C5 FA 10 86 B0 04 00 00 C5 F0 57 C9 C5 F8 2E C1 76 44 C5 FA 10 0D ?? ?? ?? ?? C5 F8 2E C8 76 36"),
+    ("LIMIT_SET_VFUNC",
+     "0F B6 91 A5 04 00 00 39 D0 72 19 77 08 C5 F2 5F 89 A8 04 00 00 C5 FA 11 89 A8 04 00 00"),
+    ("LIMIT_OFF_FLAG",
+     "80 3D ?? ?? ?? ?? 00 0F B6 05 ?? ?? ?? ?? B9 01 00 00 00 0F 44 C8 88 8E A4 04 00 00 88 86 A5 04 00 00"),
+    ("VSYNC_READ",
+     "C5 FA 10 8E B0 04 00 00 31 C0 80 BE A4 04 00 00 00 75 06 8B 05 ?? ?? ?? ??"),
+    ("FRAME_CALL_AND_FOCUS_SLEEP",
+     "48 89 F1 E8 ?? ?? ?? ?? 89 C3 84 C0 0F 84 ?? ?? ?? ?? 80 BE 4A 06 00 00 00 75 1C 80 BE 4B 06 00 00 01 75 13 "
+     "80 BE 4D 06 00 00 00 75 0A B9 5A 00 00 00 E8 ?? ?? ?? ??"),
+    # --- gameplay tick (UbiArt framework inside the exe) ---
+    ("TICK_STEP_SCHEDULER",
+     "8B B1 C0 00 00 00 C5 FA 10 3D ?? ?? ?? ?? C5 C2 59 05 ?? ?? ?? ?? 31 C0 C5 F8 2F F0 76 17 C5 CA 5E 05 ?? ?? ?? ??"),
+    ("TICK_STEP_SCHEDULER_2",
+     "C7 81 CC 00 00 00 89 88 88 3C C5 CA 5E 05 ?? ?? ?? ??"),
+    ("TICK_UPDATE_CALLS_SCHEDULER",
+     "48 89 F1 E8 ?? ?? ?? ?? C5 FA 10 86 C8 00 00 00 C5 FA 11 05 ?? ?? ?? ?? 85 FF"),
+    ("TICK_INTERPOLATION_CHECK",
+     "83 BE A8 00 00 00 02 75 34 F6 86 B4 00 00 00 01 74 2B 48 8B 05 ?? ?? ?? ?? 48 8B 40 08"),
+    # --- camera record and projection ---
+    ("CAM_SET_TRANSFORM",
+     "C5 F8 28 02 C5 F8 C2 01 04 C4 E2 79 0E C0 75 3A C5 F8 28 42 10"),
+    ("CAM_SET_FOV",
+     "C5 FA 10 81 00 01 00 00 C5 F8 2E C1 75 02 7B 12"),
+    ("CAM_SET_ASPECT",
+     "C5 FA 10 81 04 01 00 00 C5 F8 2E C1 75 02 7B 12"),
+    ("CAM_SET_NEAR_FAR",
+     "C5 FA 10 81 F8 00 00 00 C5 F8 2E C1 75 13 7A 11 C5 FA 10 81 FC 00 00 00 C5 F8 2E C2"),
+    ("CAM_SET_PROJ_OFFSET",
+     "C5 FB 10 89 08 01 00 00 C5 FB 10 02 C5 F0 C2 C8 04 C5 F0 C6 C9 50 C4 E2 79 0F C9 74 1F"),
+    ("PROJ_BUILD",
+     "C5 FA 10 86 00 01 00 00 C5 FA 59 05 ?? ?? ?? ?? E8 ?? ?? ?? ??"),
+    ("VIEWDATA_BUILD",
+     "E8 ?? ?? ?? ?? C4 C1 78 28 06 C5 F8 29 06 C4 C1 78 28 46 10 C5 F8 29 46 10 C4 C1 78 28 46 20 C5 F8 29 46 20 "
+     "C4 C1 78 28 46 30"),
+    ("CAM_COMPONENT_APPLY",
+     "C5 FA 10 89 B8 02 00 00 48 8D 7C 24 20 48 89 F9 E8 ?? ?? ?? ?? C5 FA 10 8B BC 02 00 00 48 89 F9"),
+    ("GAMECAM_BUILD_A",
+     "48 89 F1 48 89 DA E8 ?? ?? ?? ?? 48 89 F1 C5 78 29 C9 E8 ?? ?? ?? ??"),
+    ("GAMECAM_BUILD_B",
+     "48 8D 54 24 30 48 89 F1 E8 ?? ?? ?? ?? 48 89 F1 C5 78 29 C1 E8 ?? ?? ?? ??"),
+    ("ASPECT_16_9_READ",
+     "C4 E2 79 18 25 ?? ?? ?? ?? C5 C8 57 E4 C5 F8 2E 0D ?? ?? ?? ?? 0F 86 ?? ?? ?? ?? C5 FA 16 C4 C4 E2 49 99 05 "
+     "?? ?? ?? ??"),
+    # --- per-eye view setup (the engine's own stereo 3D path) ---
+    ("EYE_SETUP_CALL",
+     "4D 8B 47 10 4C 89 F9 48 89 F2 41 89 D9 E8 ?? ?? ?? ?? 4A 8D 0C 37 48 81 C1 60 60 03 00"),
+    ("EYE_SETUP_BODY",
+     "C5 FA 10 0D ?? ?? ?? ?? C5 FA 10 15 ?? ?? ?? ?? C5 F2 59 C2 C5 F2 5E 0D ?? ?? ?? ?? C5 F2 59 F2 83 FF 02"),
+    ("EYE_SETUP_MODE",
+     "C5 FA 5E F1 8B 93 F8 19 00 00 83 FA 03 74 14 83 FA 02 75 1C"),
+    ("EYE_COUNT",
+     "31 C0 41 83 BF F8 19 00 00 00 49 8D 8F 30 02 00 00 48 89 4C 24 70"),
+    ("STEREO_MODE_READ",
+     "8B 84 24 08 01 00 00 83 F8 05 75 0D 8B 05 ?? ?? ?? ?? 89 84 24 08 01 00 00 83 F8 06"),
+    # --- render path ---
+    ("DXGI_PRESENT_CALL",
+     "41 09 C0 48 8B 01 89 DA FF 50 40 85 C0 40 0F 94 C5 8B 05 ?? ?? ?? ??"),
+    ("DXGI_PRESENT_INTERVAL",
+     "8B 5E 0C 83 7E 60 00 74 31 48 83 7E 78 00 74 2A 4C 8B 35 ?? ?? ?? ??"),
+    ("CREATE_SWAPCHAIN",
+     "C5 FB 10 83 7C 01 00 00 C5 FB 10 8B 6C 01 00 00 C5 F0 16 C0 C5 F8 11 44 24 48 48 8D 0D ?? ?? ?? ?? 31 D2 "
+     "E8 ?? ?? ?? ?? 48 8B 44 24 28"),
+    # --- lens distortion pass ---
+    ("LENS_DISTORTION_MASK_FULL",
+     "48 89 44 24 40 48 C7 44 24 48 01 00 00 00 C7 44 24 58 00 10 10 32 4C 8D 05 ?? ?? ?? ?? 48 8D 4C 24 60 "
+     "48 8D 54 24 40 45 31 C9"),
+]
+
+# name, text. One lea reference in code each.
+STRS = [
+    ("STR_RC_PRESENT", "virtual void MR_DX12_RenderContext::Present()"),
+    ("STR_DXGI_PRESENT", "virtual void MR_DXGI_SwapChain::Present(uint)"),
+    ("STR_CREATE_SWAPCHAIN", "MGW_WindowThreadPC::CreateSwapChain"),
+    ("STR_DLSS_UPSCALE",
+     "bool Gfx_DLSS::UpscaleInternal(Gfx_View *, const MR_TempPixelStorage &, const MR_TempPixelStorage &)"),
+    ("STR_LENS_MASK_FULL", "void Gfx_DistortionMask::RenderFullLensDistortionMask(Gfx_View *)"),
+    ("STR_LENS_MASK_CREATE", "void Gfx_DistortionMask::CreateLensDistortionMask(Gfx_View *)"),
+    ("STR_ENV_LENS_DISTORTION", "Env_LensDistortionEnabled"),
+    ("STR_UBIART_FRAMEWORK", "virtual ITF::ApplicationFramework_SnowDrop::display"),
+    ("STR_STEREO_SAVE_TEX", "void Gfx_View::SaveStereoTex()"),
+    # graphics settings, by the label each setting is registered with
+    ("SET_VSYNC", "VSync"),
+    ("SET_FRAME_LIMIT_ON", "Frame Rate Limit"),
+    ("SET_FRAME_LIMIT_VALUE", "Custom Frame Rate"),
+    ("SET_UPSCALER", "Upscaling Type"),
+    ("SET_UPSCALER_QUALITY", "Upscaling Quality"),
+    ("SET_UPSCALER_MODE", "Upscaling Mode"),
+    ("SET_FRAMEGEN", "Frame Generator Type"),
+    ("SET_FRAMEGEN_MODE", "Frame Generation Mode"),
+    ("SET_REFLEX", "Nvidia Reflex"),
+    ("SET_RAY_RECONSTRUCTION", "Ray Reconstruction"),
+    ("SET_REFLECTION_PROBES", "Reflection Probes"),
+    ("SET_RT_SPECULAR", "Specular Quality"),
+    ("SET_AO", "Ambient Occlusion Quality"),
+    ("SET_SSR", "Screen-Space Reflections"),
+    ("SET_MOTION_BLUR", "Motion Blur"),
+    ("SET_CHROMATIC_ABERRATION", "chromatic aberration"),
+    ("SET_BLOOM", "Bloom Mode"),
+    ("SET_VIGNETTE", "vignette"),
+    ("SET_DOF", "Depth of Field"),
+    ("SET_CONTACT_SHADOWS", "Contact Shadows"),
+    ("SET_STEREO3D", "Stereo3D"),
+    ("SET_STEREO_EYE_DIST", "Eye distance(m)"),
+    ("SET_STEREO_SCREEN_SIZE", "Screen size(m)"),
+]
+
+
+def sections(m):
+    e_lfanew = struct.unpack_from("<I", m, 0x3C)[0]
+    nsec = struct.unpack_from("<H", m, e_lfanew + 6)[0]
+    optsize = struct.unpack_from("<H", m, e_lfanew + 20)[0]
+    off = e_lfanew + 24 + optsize
+    out = []
+    for i in range(nsec):
+        s = off + i * 40
+        name = m[s:s + 8].rstrip(b"\0").decode("latin1")
+        vsize, va, rsize, raw = struct.unpack_from("<IIII", m, s + 8)
+        flags = struct.unpack_from("<I", m, s + 36)[0]
+        out.append((name, va, vsize, raw, rsize, flags))
+    return out
+
+
+def is_code(flags):
+    return bool(flags & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE))
+
+
+def scan_sig(m, secs, pattern):
+    toks = pattern.split()
+    best = (0, 0)
+    i = 0
+    while i < len(toks):
+        if toks[i] != "??":
+            j = i
+            while j < len(toks) and toks[j] != "??":
+                j += 1
+            if j - i > best[1] - best[0]:
+                best = (i, j)
+            i = j
+        else:
+            i += 1
+    lit = bytes(int(t, 16) for t in toks[best[0]:best[1]])
+    fixed = [(k, int(t, 16)) for k, t in enumerate(toks) if t != "??"]
+    hits = []
+    for name, va, vsize, raw, rsize, flags in secs:
+        if not is_code(flags) or rsize == 0:
+            continue
+        pos = raw
+        end = raw + rsize
+        while True:
+            p = m.find(lit, pos, end)
+            if p < 0:
+                break
+            s0 = p - best[0]
+            if s0 >= raw and s0 + len(toks) <= end:
+                if all(m[s0 + k] == v for k, v in fixed):
+                    hits.append(va + s0 - raw)
+            pos = p + 1
+    return hits
+
+
+def find_strings(m, secs, text):
+    pat = text.encode("latin1") + b"\0"
+    out = []
+    for name, va, vsize, raw, rsize, flags in secs:
+        if is_code(flags) or rsize == 0:
+            continue
+        pos = raw
+        while True:
+            p = m.find(pat, pos, raw + rsize)
+            if p < 0:
+                break
+            out.append(va + p - raw)
+            pos = p + 1
+    return out
+
+
+def collect_lea_refs(m, secs, targets):
+    """Every 'lea r64, [rip+disp32]' in code whose target is in targets."""
+    want = set(targets)
+    refs = {t: [] for t in want}
+    if not want:
+        return refs
+    lo, hi = min(want), max(want)
+    modrms = {0x05, 0x0D, 0x15, 0x1D, 0x25, 0x2D, 0x35, 0x3D}
+    for name, va, vsize, raw, rsize, flags in secs:
+        if not is_code(flags) or rsize == 0:
+            continue
+        end = raw + rsize
+        pos = raw
+        while True:
+            p = m.find(b"\x8D", pos, end - 5)
+            if p < 0:
+                break
+            pos = p + 1
+            if p < raw + 1:
+                continue
+            if m[p + 1] not in modrms or m[p - 1] not in (0x48, 0x4C):
+                continue
+            disp = struct.unpack_from("<i", m, p + 2)[0]
+            tgt = va + (p - raw) + 6 + disp
+            if lo <= tgt <= hi and tgt in want:
+                refs[tgt].append(va + (p - 1) - raw)
+    return refs
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_EXE
+    with open(path, "rb") as f:
+        m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        h = hashlib.sha256()
+        for off in range(0, len(m), 1 << 24):
+            h.update(m[off:off + (1 << 24)])
+        secs = sections(m)
+        print("exe     %s" % path)
+        print("size    %d" % len(m))
+        print("sha256  %s" % h.hexdigest())
+        code = [s for s in secs if is_code(s[5]) and s[4]]
+        print("code sections by flags: %s" % ", ".join("%s(%d MB)" % (s[0], s[4] >> 20) for s in code))
+        print()
+        bad = 0
+        print("%-30s %7s  %s" % ("signature", "matches", "address (exe+)"))
+        for name, pat in SIGS:
+            hits = scan_sig(m, secs, pat)
+            if len(hits) != 1:
+                bad += 1
+            print("%-30s %7d  %s" % (name, len(hits), " ".join("%X" % x for x in hits[:6])))
+        str_addrs = {}
+        for name, text in STRS:
+            str_addrs[name] = find_strings(m, secs, text)
+        refs = collect_lea_refs(m, secs, [a for v in str_addrs.values() for a in v])
+        print()
+        print("%-30s %7s  %s" % ("string anchor", "matches", "code reference (exe+)"))
+        for name, text in STRS:
+            r = [x for a in str_addrs[name] for x in refs.get(a, [])]
+            if len(r) != 1:
+                bad += 1
+            print("%-30s %7d  %s" % (name, len(r), " ".join("%X" % x for x in r[:6])))
+        print()
+        total = len(SIGS) + len(STRS)
+        print("RESULT: %d of %d rows match exactly once%s" % (total - bad, total, "" if not bad else "  <-- FAIL"))
+        return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
