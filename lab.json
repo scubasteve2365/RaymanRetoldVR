@@ -15,7 +15,7 @@
   "_saves_note": "Saves and settings are Ubisoft Connect saves: C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\savegames\\7dba4ac9-5dc5-4793-82ef-dba02957f990\\5731 (saveslot_0.save, usersettings.save, usersettingsLocal.save, cloudid.save). Outside the game folder and Documents, so the RigA watcher cannot fetch them as it stands.",
   "deploy": [
     {
-      "from": "build\u000bersion.dll",
+      "from": "build\\version.dll",
       "to": "version.dll"
     },
     {
@@ -28,7 +28,7 @@
     "game": "RaymanRetoldVR",
     "files": [
       {
-        "from": "build\u000bersion.dll",
+        "from": "build\\version.dll",
         "name": "version.dll"
       },
       {
