@@ -5,3 +5,7 @@ void CaptureStart();
 bool CaptureReady();
 // Copies the back buffer to a BMP at the next Present.
 void CaptureSnap(const wchar_t* path);
+// Logs every copy into a texture 800+ wide for the next n frames.
+void CaptureTrace(int frames);
+// Grabs the destination of the index-th such copy of a frame (counted from a Present), right after the copy.
+void CaptureGrabCopy(int index, const wchar_t* path);

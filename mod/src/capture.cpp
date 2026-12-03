@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <cmath>
 #include "capture.h"
 
 extern void Log(const char* fmt, ...);
@@ -31,6 +33,70 @@ static Present1Fn g_origPresent1;
 
 static std::atomic<std::wstring*> g_snapPath{nullptr};
 
+// ---- copy tracing: which textures does the game copy, and grab one of them right after its copy ----
+using CopyRegionFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, const D3D12_TEXTURE_COPY_LOCATION*, UINT, UINT, UINT,
+                                              const D3D12_TEXTURE_COPY_LOCATION*, const D3D12_BOX*);
+using CopyResourceFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12Resource*, ID3D12Resource*);
+static CopyRegionFn g_origCopyRegion;
+static CopyResourceFn g_origCopyResource;
+static std::atomic<int> g_traceFrames{0};
+static std::atomic<int> g_copyIndex{0};       // copies into big textures since the last Present
+static std::atomic<int> g_grabIndex{-1};      // which big copy of the next frame to grab
+static std::atomic<int> g_grabArmed{0};
+struct Grab { ID3D12Resource* buf = nullptr; D3D12_PLACED_SUBRESOURCE_FOOTPRINT print{}; int format = 0; std::wstring path; uint64_t at = 0; };
+static std::mutex g_grabLock;
+static std::vector<Grab> g_grabs;
+static std::wstring g_grabName;
+
+static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {
+  if (!r) { snprintf(out, n, "%s null", what); return; }
+  D3D12_RESOURCE_DESC d = r->GetDesc();
+  snprintf(out, n, "%s %p %llux%u fmt %d dim %d mips %u arr %u flags %x", what, r, d.Width, d.Height, d.Format, d.Dimension, d.MipLevels, d.DepthOrArraySize, d.Flags);
+}
+
+static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D12Resource* dst, const char* kind) {
+  if (!dst) return;
+  D3D12_RESOURCE_DESC d = dst->GetDesc();
+  if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width < 800) return;
+  int idx = g_copyIndex++;
+  if (g_traceFrames.load() > 0) {
+    char a[200], b[200]; DescLine("src", src, a, sizeof a); DescLine("dst", dst, b, sizeof b);
+    Log("COPY %s #%d list %p %s | %s", kind, idx, list, a, b);
+  }
+  if (g_grabArmed.load() && idx == g_grabIndex.load() && g_device) {
+    g_grabArmed = 0;
+    Grab g; UINT64 total = 0; g.format = d.Format;
+    g_device->GetCopyableFootprints(&d, 0, 1, 0, &g.print, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1;
+    bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g.buf)))) { Log("GRAB no buffer"); return; }
+    D3D12_RESOURCE_BARRIER bar{}; bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bar.Transition.pResource = dst;
+    bar.Transition.Subresource = 0; bar.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; bar.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    list->ResourceBarrier(1, &bar);
+    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+    to.pResource = g.buf; to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = g.print;
+    from.pResource = dst; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex = 0;
+    g_origCopyRegion(list, &to, 0, 0, 0, &from, nullptr);
+    std::swap(bar.Transition.StateBefore, bar.Transition.StateAfter);
+    list->ResourceBarrier(1, &bar);
+    g.path = g_grabName; g.at = g_presents.load();
+    Log("GRAB big copy #%d (%s) recorded into list %p, dst %llux%u fmt %d", idx, kind, list, d.Width, d.Height, d.Format);
+    std::lock_guard<std::mutex> l(g_grabLock); g_grabs.push_back(g);
+  }
+}
+
+static void STDMETHODCALLTYPE HookCopyRegion(ID3D12GraphicsCommandList* l, const D3D12_TEXTURE_COPY_LOCATION* dst, UINT x, UINT y, UINT z,
+                                             const D3D12_TEXTURE_COPY_LOCATION* src, const D3D12_BOX* box) {
+  g_origCopyRegion(l, dst, x, y, z, src, box);
+  if (dst && src && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && dst->SubresourceIndex == 0)
+    AfterCopy(l, src->pResource, dst->pResource, "region");
+}
+static void STDMETHODCALLTYPE HookCopyResource(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src) {
+  g_origCopyResource(l, dst, src);
+  AfterCopy(l, src, dst, "resource");
+}
+
 static void STDMETHODCALLTYPE HookExecute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
   if (!g_queue.load() && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
     g_queue = q;
@@ -40,6 +106,22 @@ static void STDMETHODCALLTYPE HookExecute(ID3D12CommandQueue* q, UINT n, ID3D12C
 }
 
 static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, UINT w, UINT h, int format) {
+  if (format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+    // HDR scene colour: simple tone map to 8 bits, enough to see the picture.
+    std::vector<uint8_t> tmp((size_t)w * h * 4);
+    for (UINT y = 0; y < h; ++y) for (UINT x = 0; x < w; ++x) {
+      const uint16_t* s = reinterpret_cast<const uint16_t*>(data + y * pitch) + x * 4;
+      for (int c = 0; c < 4; ++c) {
+        uint16_t hv = s[c]; int e = (hv >> 10) & 31, m = hv & 1023;
+        float f = e == 0 ? m / 16777216.f : (1.f + m / 1024.f) * ldexpf(1.f, e - 15);
+        if (hv & 0x8000) f = 0;
+        f = f / (1.f + f);
+        tmp[((size_t)y * w + x) * 4 + c] = (uint8_t)(powf(f, 1 / 2.2f) * 255.f + .5f);
+      }
+    }
+    WriteBmp(path, tmp.data(), w * 4, w, h, DXGI_FORMAT_R8G8B8A8_UNORM);
+    return;
+  }
   FILE* f = _wfopen(path.c_str(), L"wb");
   if (!f) { Log("SNAP could not open file, errno %d", errno); return; }
   // 8-bit RGBA or BGRA only; 10-bit formats are unpacked to 8 bits.
@@ -119,6 +201,23 @@ static void Snap(IDXGISwapChain* chain, const std::wstring& path) {
 static thread_local int t_depth = 0;
 static void OnPresent(IDXGISwapChain* chain) {
   ++g_presents;
+  int idx = g_copyIndex.exchange(0);
+  if (g_traceFrames.load() > 0) { Log("COPY frame end, %d big copies, present %llu", idx, g_presents.load()); g_traceFrames--; }
+  {
+    std::lock_guard<std::mutex> l(g_grabLock);
+    for (size_t i = 0; i < g_grabs.size();) {
+      Grab& g = g_grabs[i];
+      if (g_presents.load() < g.at + 8) { i++; continue; }
+      void* p = nullptr;
+      if (SUCCEEDED(g.buf->Map(0, nullptr, &p))) {
+        WriteBmp(g.path, static_cast<uint8_t*>(p), g.print.Footprint.RowPitch, g.print.Footprint.Width, g.print.Footprint.Height, g.format);
+        g.buf->Unmap(0, nullptr);
+        Log("GRAB written %ls", g.path.c_str());
+      } else Log("GRAB map failed");
+      g.buf->Release();
+      g_grabs.erase(g_grabs.begin() + i);
+    }
+  }
   if (std::wstring* p = g_snapPath.exchange(nullptr)) { Snap(chain, *p); delete p; }
 }
 
@@ -152,6 +251,17 @@ static DWORD WINAPI SetupThread(void*) {
   void** vt = *reinterpret_cast<void***>(tmp);
   MH_CreateHook(vt[10], reinterpret_cast<void*>(&HookExecute), reinterpret_cast<void**>(&g_origExecute));
   Log("D3D ExecuteCommandLists hook %s", MH_StatusToString(MH_EnableHook(vt[10])));
+  {
+    ID3D12CommandAllocator* al = nullptr; ID3D12GraphicsCommandList* cl = nullptr;
+    if (SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al))) &&
+        SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr, IID_PPV_ARGS(&cl)))) {
+      void** lv = *reinterpret_cast<void***>(cl);
+      MH_CreateHook(lv[16], reinterpret_cast<void*>(&HookCopyRegion), reinterpret_cast<void**>(&g_origCopyRegion));
+      MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
+      Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
+      cl->Release(); al->Release();
+    } else Log("D3D no command list for copy hooks");
+  }
   using CreateFactoryFn = HRESULT(WINAPI*)(UINT, REFIID, void**);
   auto create = reinterpret_cast<CreateFactoryFn>(GetProcAddress(dxgi, "CreateDXGIFactory2"));
   IDXGIFactory4* factory = nullptr;
@@ -185,3 +295,6 @@ bool CaptureReady() { return g_ready.load(); }
 void CaptureSnap(const wchar_t* path) {
   if (std::wstring* old = g_snapPath.exchange(new std::wstring(path))) delete old;
 }
+
+void CaptureTrace(int frames) { g_traceFrames = frames; }
+void CaptureGrabCopy(int index, const wchar_t* path) { g_grabName = path; g_grabIndex = index; g_grabArmed = 1; }
