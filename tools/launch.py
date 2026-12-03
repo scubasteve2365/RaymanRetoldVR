@@ -24,7 +24,13 @@ def main():
     if r.returncode != 0:
         print("LAUNCH REFUSED: Steam state check failed. Do no-game work and tell Steve.")
         return 1
-    return subprocess.run([sys.executable, LAB, "RaymanRetoldVR", "launch"]).returncode
+    rc = subprocess.run([sys.executable, LAB, "RaymanRetoldVR", "launch"]).returncode
+    if rc != 0:
+        # Ubisoft Connect sometimes stops its own start ("Cannot switch modes after logging in") and the game exits at once.
+        # A second try has worked every time so far (RE_NOTES "Probe 2"). Only one retry: each try may count for Denuvo.
+        print("LAUNCH no game window: trying once more (Ubisoft Connect start race)")
+        rc = subprocess.run([sys.executable, LAB, "RaymanRetoldVR", "launch"]).returncode
+    return rc
 
 
 if __name__ == "__main__":

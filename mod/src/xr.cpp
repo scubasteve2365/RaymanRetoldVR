@@ -1,0 +1,354 @@
+// Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Structure follows RiftApartVR's xr.cpp (same author, MIT): OpenXR on the game's own D3D12 device and direct queue,
+// a worker thread owns xrWaitFrame and xrBeginFrame so the game never blocks inside OpenXR, and the Present thread
+// copies the two finished eye images to the swapchains and ends the frame.
+//
+// Groundwork stage: each eye's finished image goes on a quad layer seen only by that eye (a stereo screen fixed in
+// the room). The eye cameras are still the engine's own; driving them from the headset is the next step.
+#include <windows.h>
+#include <d3d12.h>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+#define XR_NO_PROTOTYPES
+#define XR_USE_PLATFORM_WIN32
+#define XR_USE_GRAPHICS_API_D3D12
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
+#include "xr.h"
+
+extern void Log(const char* fmt, ...);
+
+#define XRFN(name) static PFN_##name p_##name;
+static PFN_xrGetInstanceProcAddr g_gipa;
+XRFN(xrCreateInstance)
+XRFN(xrGetInstanceProperties)
+XRFN(xrGetSystem)
+XRFN(xrGetSystemProperties)
+XRFN(xrEnumerateViewConfigurationViews)
+XRFN(xrCreateSession)
+XRFN(xrCreateReferenceSpace)
+XRFN(xrLocateSpace)
+XRFN(xrPollEvent)
+XRFN(xrBeginSession)
+XRFN(xrEndSession)
+XRFN(xrRequestExitSession)
+XRFN(xrWaitFrame)
+XRFN(xrBeginFrame)
+XRFN(xrEndFrame)
+XRFN(xrLocateViews)
+XRFN(xrEnumerateSwapchainFormats)
+XRFN(xrCreateSwapchain)
+XRFN(xrEnumerateSwapchainImages)
+XRFN(xrAcquireSwapchainImage)
+XRFN(xrWaitSwapchainImage)
+XRFN(xrReleaseSwapchainImage)
+XRFN(xrGetD3D12GraphicsRequirementsKHR)
+
+static XrInstance g_inst = XR_NULL_HANDLE;
+static XrSystemId g_sys = 0;
+static XrSession g_sess = XR_NULL_HANDLE;
+static XrSpace g_local = XR_NULL_HANDLE, g_view = XR_NULL_HANDLE;
+static XrSwapchain g_chain[2];
+static std::vector<XrSwapchainImageD3D12KHR> g_images[2];
+static int g_w, g_h;
+static ID3D12Device* g_dev;
+static ID3D12CommandQueue* g_queue;
+static std::atomic<bool> g_running{false};
+static std::atomic<int64_t> g_periodNs{0};
+static char g_runtimeName[128];
+
+// Frame hand-over between the worker (wait + begin) and the Present thread (end).
+static std::mutex g_frameLock;
+static bool g_frameOpen;
+static XrTime g_frameTime;
+static HANDLE g_frameEnded;
+static std::atomic<uint64_t> g_begun{0}, g_submitted{0}, g_noFrame{0}, g_endFail{0};
+
+// Screen placement (local space), set at the first frame and on recenter.
+static std::atomic<float> g_screenDist{2.5f}, g_screenWidth{3.2f};
+static std::atomic<bool> g_recenter{true};
+static XrPosef g_screenPose{{0, 0, 0, 1}, {0, 0, -2.5f}};
+
+// Copy work, one allocator and list per swapchain image slot, guarded by a fence.
+static ID3D12CommandAllocator* g_alloc[3];
+static ID3D12GraphicsCommandList* g_list[3];
+static ID3D12Fence* g_fence;
+static uint64_t g_fenceValue;
+static uint64_t g_slotFence[3];
+static int g_slot;
+
+template <class T>
+static bool Fn(const char* name, T& out) {
+  PFN_xrVoidFunction f = nullptr;
+  XrResult r = g_gipa(g_inst, name, &f);
+  out = reinterpret_cast<T>(f);
+  if (XR_FAILED(r) || !f) { Log("XR no function %s: %d", name, (int)r); return false; }
+  return true;
+}
+
+bool XrInit(const wchar_t* dir) {
+  if (g_inst) return true;
+  std::wstring path = std::wstring(dir) + L"\\openxr_loader.dll";
+  HMODULE lib = LoadLibraryW(path.c_str());
+  if (!lib) { Log("XR loader not loaded from the game folder, error %lu", GetLastError()); return false; }
+  g_gipa = reinterpret_cast<PFN_xrGetInstanceProcAddr>(GetProcAddress(lib, "xrGetInstanceProcAddr"));
+  if (!g_gipa || !Fn("xrCreateInstance", p_xrCreateInstance)) return false;
+  XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+  strcpy_s(ci.applicationInfo.applicationName, "RaymanRetoldVR");
+  strcpy_s(ci.applicationInfo.engineName, "Snowdrop");
+  ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+  const char* ext[] = {XR_KHR_D3D12_ENABLE_EXTENSION_NAME};
+  ci.enabledExtensionCount = 1;
+  ci.enabledExtensionNames = ext;
+  XrResult r = p_xrCreateInstance(&ci, &g_inst);
+  if (XR_FAILED(r)) { Log("XR xrCreateInstance failed: %d (is SteamVR or another OpenXR runtime installed?)", (int)r); return false; }
+  if (!Fn("xrGetInstanceProperties", p_xrGetInstanceProperties) || !Fn("xrGetSystem", p_xrGetSystem) ||
+      !Fn("xrGetSystemProperties", p_xrGetSystemProperties) || !Fn("xrEnumerateViewConfigurationViews", p_xrEnumerateViewConfigurationViews) ||
+      !Fn("xrCreateSession", p_xrCreateSession) || !Fn("xrCreateReferenceSpace", p_xrCreateReferenceSpace) ||
+      !Fn("xrLocateSpace", p_xrLocateSpace) || !Fn("xrPollEvent", p_xrPollEvent) || !Fn("xrBeginSession", p_xrBeginSession) ||
+      !Fn("xrEndSession", p_xrEndSession) || !Fn("xrRequestExitSession", p_xrRequestExitSession) || !Fn("xrWaitFrame", p_xrWaitFrame) ||
+      !Fn("xrBeginFrame", p_xrBeginFrame) || !Fn("xrEndFrame", p_xrEndFrame) || !Fn("xrLocateViews", p_xrLocateViews) ||
+      !Fn("xrEnumerateSwapchainFormats", p_xrEnumerateSwapchainFormats) || !Fn("xrCreateSwapchain", p_xrCreateSwapchain) ||
+      !Fn("xrEnumerateSwapchainImages", p_xrEnumerateSwapchainImages) || !Fn("xrAcquireSwapchainImage", p_xrAcquireSwapchainImage) ||
+      !Fn("xrWaitSwapchainImage", p_xrWaitSwapchainImage) || !Fn("xrReleaseSwapchainImage", p_xrReleaseSwapchainImage) ||
+      !Fn("xrGetD3D12GraphicsRequirementsKHR", p_xrGetD3D12GraphicsRequirementsKHR))
+    return false;
+  XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
+  if (XR_SUCCEEDED(p_xrGetInstanceProperties(g_inst, &ip))) {
+    strncpy_s(g_runtimeName, ip.runtimeName, _TRUNCATE);
+    Log("XR runtime %s %u.%u.%u", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion), XR_VERSION_MINOR(ip.runtimeVersion), XR_VERSION_PATCH(ip.runtimeVersion));
+  }
+  XrSystemGetInfo si{XR_TYPE_SYSTEM_GET_INFO};
+  si.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+  r = p_xrGetSystem(g_inst, &si, &g_sys);
+  if (XR_FAILED(r)) { Log("XR xrGetSystem failed: %d (is a headset on?)", (int)r); return false; }
+  XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+  p_xrGetSystemProperties(g_inst, g_sys, &sp);
+  uint32_t n = 0;
+  p_xrEnumerateViewConfigurationViews(g_inst, g_sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &n, nullptr);
+  std::vector<XrViewConfigurationView> v(n, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
+  p_xrEnumerateViewConfigurationViews(g_inst, g_sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, n, &n, v.data());
+  if (n >= 2) Log("XR headset '%s', recommended %ux%u per eye", sp.systemName, v[0].recommendedImageRectWidth, v[0].recommendedImageRectHeight);
+  return true;
+}
+
+static void PollEvents() {
+  XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
+  while (p_xrPollEvent(g_inst, &ev) == XR_SUCCESS) {
+    if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
+      auto* s = reinterpret_cast<XrEventDataSessionStateChanged*>(&ev);
+      Log("XR session state %d", (int)s->state);
+      if (s->state == XR_SESSION_STATE_READY) {
+        XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
+        bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        XrResult r = p_xrBeginSession(g_sess, &bi);
+        Log("XR xrBeginSession %d", (int)r);
+        if (XR_SUCCEEDED(r)) g_running = true;
+      } else if (s->state == XR_SESSION_STATE_STOPPING) {
+        g_running = false;
+        p_xrEndSession(g_sess);
+        Log("XR session ended by the runtime");
+      }
+    } else if (ev.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+      g_recenter = true;
+    }
+    ev = {XR_TYPE_EVENT_DATA_BUFFER};
+  }
+}
+
+static DWORD WINAPI Worker(void*) {
+  for (;;) {
+    PollEvents();
+    if (!g_running) { Sleep(20); continue; }
+    XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
+    XrFrameState fs{XR_TYPE_FRAME_STATE};
+    if (XR_FAILED(p_xrWaitFrame(g_sess, &wi, &fs))) { Sleep(5); continue; }
+    g_periodNs = fs.predictedDisplayPeriod;
+    XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
+    XrResult r = p_xrBeginFrame(g_sess, &bi);
+    if (XR_FAILED(r)) { Log("XR xrBeginFrame %d", (int)r); continue; }
+    ++g_begun;
+    {
+      std::lock_guard<std::mutex> l(g_frameLock);
+      g_frameOpen = true;
+      g_frameTime = fs.predictedDisplayTime;
+    }
+    // Wait for the Present thread to end it. If the game is late, end it empty so the runtime keeps going.
+    if (WaitForSingleObject(g_frameEnded, (DWORD)(fs.predictedDisplayPeriod / 1000000 * 2 + 5)) != WAIT_OBJECT_0) {
+      std::lock_guard<std::mutex> l(g_frameLock);
+      if (g_frameOpen) {
+        XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+        ei.displayTime = g_frameTime;
+        ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        p_xrEndFrame(g_sess, &ei);
+        g_frameOpen = false;
+        ++g_noFrame;
+      }
+    }
+  }
+}
+
+bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiFormat) {
+  if (g_sess || !g_inst) return g_sess != XR_NULL_HANDLE;
+  g_dev = static_cast<ID3D12Device*>(device);
+  g_queue = static_cast<ID3D12CommandQueue*>(queue);
+  XrGraphicsRequirementsD3D12KHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_D3D12_KHR};
+  p_xrGetD3D12GraphicsRequirementsKHR(g_inst, g_sys, &req);
+  XrGraphicsBindingD3D12KHR gb{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
+  gb.device = g_dev;
+  gb.queue = g_queue;
+  XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};
+  ci.next = &gb;
+  ci.systemId = g_sys;
+  XrResult r = p_xrCreateSession(g_inst, &ci, &g_sess);
+  if (XR_FAILED(r)) { Log("XR xrCreateSession failed: %d", (int)r); g_sess = XR_NULL_HANDLE; return false; }
+  XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+  rs.poseInReferenceSpace.orientation.w = 1;
+  rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+  p_xrCreateReferenceSpace(g_sess, &rs, &g_local);
+  rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+  p_xrCreateReferenceSpace(g_sess, &rs, &g_view);
+  // The game's eye images are 8-bit sRGB-encoded RGBA. An sRGB swapchain of the same family takes a raw copy.
+  int64_t want = dxgiFormat == DXGI_FORMAT_B8G8R8A8_UNORM ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  uint32_t nf = 0;
+  p_xrEnumerateSwapchainFormats(g_sess, 0, &nf, nullptr);
+  std::vector<int64_t> formats(nf);
+  p_xrEnumerateSwapchainFormats(g_sess, nf, &nf, formats.data());
+  bool have = false;
+  for (int64_t f : formats) have |= f == want;
+  if (!have) { Log("XR swapchain format %lld not offered", want); return false; }
+  g_w = eyeW; g_h = eyeH;
+  for (int e = 0; e < 2; e++) {
+    XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sc.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    sc.format = want; sc.sampleCount = 1; sc.width = eyeW; sc.height = eyeH; sc.faceCount = 1; sc.arraySize = 1; sc.mipCount = 1;
+    r = p_xrCreateSwapchain(g_sess, &sc, &g_chain[e]);
+    if (XR_FAILED(r)) { Log("XR xrCreateSwapchain failed: %d", (int)r); return false; }
+    uint32_t ni = 0;
+    p_xrEnumerateSwapchainImages(g_chain[e], 0, &ni, nullptr);
+    g_images[e].assign(ni, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+    p_xrEnumerateSwapchainImages(g_chain[e], ni, &ni, reinterpret_cast<XrSwapchainImageBaseHeader*>(g_images[e].data()));
+  }
+  for (int i = 0; i < 3; i++) {
+    g_dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&g_alloc[i]));
+    g_dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_alloc[i], nullptr, IID_PPV_ARGS(&g_list[i]));
+    g_list[i]->Close();
+  }
+  g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_fence));
+  g_frameEnded = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  Log("XR session made, two swapchains %dx%d format %lld, %u images each", eyeW, eyeH, want, (unsigned)g_images[0].size());
+  if (HANDLE t = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr)) CloseHandle(t);
+  return true;
+}
+
+bool XrRunning() { return g_running.load(); }
+double XrDisplayHz() { int64_t p = g_periodNs.load(); return p > 0 ? 1e9 / (double)p : 0; }
+void XrSetScreen(float distance, float width) { g_screenDist = distance; g_screenWidth = width; g_recenter = true; }
+void XrRecenter() { g_recenter = true; }
+
+static void PlaceScreen(XrTime t) {
+  // Ahead of the head, level, facing it: yaw only.
+  XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+  if (XR_FAILED(p_xrLocateSpace(g_view, g_local, t, &loc)) || !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return;
+  const XrQuaternionf& q = loc.pose.orientation;
+  // Forward is -Z rotated by q.
+  float fx = -(2 * (q.x * q.z + q.w * q.y)), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+  float len = sqrtf(fx * fx + fz * fz);
+  if (len < 1e-4f) return;
+  fx /= len; fz /= len;
+  float yaw = atan2f(-fx, -fz);
+  float d = g_screenDist;
+  g_screenPose.position = {loc.pose.position.x + fx * d, loc.pose.position.y, loc.pose.position.z + fz * d};
+  g_screenPose.orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)};
+  g_recenter = false;
+  Log("XR screen placed %.2f m ahead, yaw %.1f deg", d, yaw * 57.2958f);
+}
+
+void XrSubmit(void* leftEye, void* rightEye) {
+  std::unique_lock<std::mutex> l(g_frameLock);
+  if (!g_frameOpen) return;
+  XrTime t = g_frameTime;
+  if (g_recenter) PlaceScreen(t);
+  // Wait for this slot's last copies before reusing its allocator.
+  int s = g_slot; g_slot = (g_slot + 1) % 3;
+  if (g_fence->GetCompletedValue() < g_slotFence[s]) {
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_fence->SetEventOnCompletion(g_slotFence[s], ev);
+    WaitForSingleObject(ev, 100);
+    CloseHandle(ev);
+  }
+  g_alloc[s]->Reset();
+  ID3D12GraphicsCommandList* list = g_list[s];
+  list->Reset(g_alloc[s], nullptr);
+  ID3D12Resource* src[2] = {static_cast<ID3D12Resource*>(leftEye), static_cast<ID3D12Resource*>(rightEye)};
+  uint32_t idx[2] = {};
+  for (int e = 0; e < 2; e++) {
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    p_xrAcquireSwapchainImage(g_chain[e], &ai, &idx[e]);
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = 100000000;
+    p_xrWaitSwapchainImage(g_chain[e], &wi);
+    ID3D12Resource* dst = g_images[e][idx[e]].texture;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = dst;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;  // OpenXR D3D12 swapchain images rest in RENDER_TARGET
+    b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    list->ResourceBarrier(1, &b);
+    D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+    to.pResource = dst; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    from.pResource = src[e]; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_BOX box{0, 0, 0, (UINT)g_w, (UINT)g_h, 1};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, &box);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    list->ResourceBarrier(1, &b);
+  }
+  list->Close();
+  ID3D12CommandList* lists[] = {list};
+  g_queue->ExecuteCommandLists(1, lists);
+  g_slotFence[s] = ++g_fenceValue;
+  g_queue->Signal(g_fence, g_slotFence[s]);
+  for (int e = 0; e < 2; e++) {
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    p_xrReleaseSwapchainImage(g_chain[e], &ri);
+  }
+  // One quad per eye, same place, each seen by one eye only: a stereo screen in the room.
+  XrCompositionLayerQuad quad[2];
+  const XrCompositionLayerBaseHeader* layers[2];
+  float width = g_screenWidth;
+  for (int e = 0; e < 2; e++) {
+    quad[e] = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+    quad[e].space = g_local;
+    quad[e].eyeVisibility = e == 0 ? XR_EYE_VISIBILITY_LEFT : XR_EYE_VISIBILITY_RIGHT;
+    quad[e].subImage.swapchain = g_chain[e];
+    quad[e].subImage.imageRect = {{0, 0}, {g_w, g_h}};
+    quad[e].pose = g_screenPose;
+    quad[e].size = {width, width * (float)g_h / (float)g_w};
+    layers[e] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad[e]);
+  }
+  XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+  ei.displayTime = t;
+  ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+  ei.layerCount = 2;
+  ei.layers = layers;
+  XrResult r = p_xrEndFrame(g_sess, &ei);
+  g_frameOpen = false;
+  l.unlock();
+  SetEvent(g_frameEnded);
+  if (XR_FAILED(r)) { if (g_endFail++ < 5) Log("XR xrEndFrame %d", (int)r); }
+  else ++g_submitted;
+}
+
+void XrStats() {
+  static uint64_t lb, ls, ln;
+  uint64_t b = g_begun, s = g_submitted, n = g_noFrame;
+  Log("XRSTAT running %d display %.2f Hz | frames begun %llu submitted %llu ended empty %llu (since last)", (int)g_running.load(), XrDisplayHz(),
+      b - lb, s - ls, n - ln);
+  lb = b; ls = s; ln = n;
+}

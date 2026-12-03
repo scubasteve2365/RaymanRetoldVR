@@ -32,13 +32,14 @@
 #include <atomic>
 #include <mutex>
 #include "capture.h"
+#include "xr.h"
 
 extern "C" uintptr_t g_realVersion[17] = {};
 static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "probe 2c (2026-12-03)";
+static const char* kBuild = "build 1 groundwork A (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -133,6 +134,8 @@ static std::atomic<int> g_stereoWrite{-1};
 static std::atomic<int> g_eyeWriteOn{0};  static std::atomic<float> g_eyeWrite{0};
 static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0};
 static std::atomic<int> g_stateReq{0};
+static std::atomic<int> g_vrOn{0};
+static std::atomic<float> g_fakeHz{0};  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
 
 // ---------------- pokes ----------------
 struct Poke { uint32_t rva; char type; double value; };
@@ -190,6 +193,12 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   LARGE_INTEGER now; QueryPerformanceCounter(&now);
   // Before the frame: the main loop reads the limit globals inside this call, so writes here apply this frame.
   if (g_fpsOverrideOn && g_limitMin && g_limitMax) { float v = g_fpsOverride; *g_limitMin = v; *g_limitMax = v; }
+  // VR: the game's frame limit follows the headset's display rate (Steve, 2026-12-03), and the engine draws both eyes (mode 4).
+  if (g_vrOn && g_limitMin && g_limitMax && !g_fpsOverrideOn) {
+    float hz = g_fakeHz > 0 ? (float)g_fakeHz : (float)XrDisplayHz();
+    if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
+  }
+  if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
   if (g_focusSleepOff && app) app[0x64B] = 0;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
@@ -224,6 +233,11 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
         s.hist[0], s.hist[1], s.hist[2], s.hist[3], speed, s.modeSeen, s.modeChanges, step, ts,
         s.frames ? s.rawSum / s.frames * 1000 : 0, s.rawMax * 1000, s.interpMin, s.interpMax,
         app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f, g_totalFrames);
+    if (g_vrOn) {
+      unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
+      Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
+      XrStats();
+    }
     int mode = s.modeSeen;
     s = TickStats(); s.t0 = now.QuadPart; s.last = now.QuadPart; s.modeSeen = mode;
   }
@@ -260,6 +274,22 @@ static bool PatchCallSite(uint8_t* callInsn, void* newTarget, void** oldTarget) 
   return true;
 }
 
+// ---------------- VR start ----------------
+static void SubmitEyes(void* l, void* r) { XrSubmit(l, r); }
+static DWORD WINAPI VrStartThread(void*) {
+  if (!CaptureReady()) { Log("VR capture not ready yet"); return 0; }
+  std::wstring dir(g_gameDir.begin(), g_gameDir.end());
+  if (!XrInit(dir.c_str())) { Log("VR OpenXR not available, flat game continues"); return 0; }
+  g_vrOn = 1;
+  CaptureEyes(true, SubmitEyes);
+  int w = 0, h = 0, f = 0;
+  for (int i = 0; i < 100 && !CaptureEyeInfo(&w, &h, &f); i++) Sleep(50);
+  if (!w) { Log("VR no eye images seen in 5 s (is Stereo3D mode 4 drawing?)"); return 0; }
+  bool ok = XrStartSession(CaptureGameDevice(), CaptureGameQueue(), w, h, f);
+  Log("VR session %s, eyes %dx%d format %d", ok ? "started" : "FAILED", w, h, f);
+  return 0;
+}
+
 // ---------------- commands ----------------
 static void HandleCommand(const std::string& line) {
   char cmd[64] = {}, arg[64] = {};
@@ -273,6 +303,13 @@ static void HandleCommand(const std::string& line) {
   else if (c == "eyedist") { g_eyeWrite = (float)atof(arg); g_eyeWriteOn = 1; Log("CMD eye distance -> %.4f every frame", (float)atof(arg)); }
   else if (c == "screensize") { g_scrWrite = (float)atof(arg); g_scrWriteOn = 1; Log("CMD screen size -> %.4f every frame", (float)atof(arg)); }
   else if (c == "state") { g_stateReq = 1; }
+  else if (c == "vr") {
+    if (a == "off") { g_vrOn = 0; CaptureEyes(false, nullptr); if (g_stereoMode) *g_stereoMode = 0; Log("CMD vr off (session stays open)"); }
+    else CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr);
+  }
+  else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
+  else if (c == "screen") { float dd = 2.5f, ww = 3.2f; sscanf(line.c_str(), "%*s %f %f", &dd, &ww); XrSetScreen(dd, ww); Log("CMD screen %.2f m away, %.2f m wide", dd, ww); }
+  else if (c == "recenter") { XrRecenter(); Log("CMD recenter"); }
   else if (c == "snap") {
     std::string dir = "C:/VRLab/evidence/RaymanRetoldVR/snaps";
     CreateDirectoryA("C:/VRLab/evidence/RaymanRetoldVR", nullptr); CreateDirectoryA(dir.c_str(), nullptr);

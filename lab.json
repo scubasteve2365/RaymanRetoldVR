@@ -14,13 +14,27 @@
   "_proxy_note": "Proxy is version.dll (a static import of the exe, not a KnownDLL, not used by Streamline or the Ubisoft loader). It chain-loads version_chain.dll if present.",
   "_saves_note": "Saves and settings are Ubisoft Connect saves: C:\\Program Files (x86)\\Ubisoft\\Ubisoft Game Launcher\\savegames\\7dba4ac9-5dc5-4793-82ef-dba02957f990\\5731 (saveslot_0.save, usersettings.save, usersettingsLocal.save, cloudid.save). Outside the game folder and Documents, so the RigA watcher cannot fetch them as it stands.",
   "deploy": [
-    {"from": "build\\version.dll", "to": "version.dll"}
+    {
+      "from": "build\u000bersion.dll",
+      "to": "version.dll"
+    },
+    {
+      "from": "build\\openxr_loader.dll",
+      "to": "openxr_loader.dll"
+    }
   ],
   "riga": {
     "drop": "\\\\STEVE-OFFICE\\VRDrop",
     "game": "RaymanRetoldVR",
     "files": [
-      {"from": "build\\version.dll", "name": "version.dll"}
+      {
+        "from": "build\u000bersion.dll",
+        "name": "version.dll"
+      },
+      {
+        "from": "build\\openxr_loader.dll",
+        "name": "openxr_loader.dll"
+      }
     ],
     "documents_folder": ""
   }

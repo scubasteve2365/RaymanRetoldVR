@@ -1,0 +1,19 @@
+// Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
+#pragma once
+#include <cstdint>
+
+// OpenXR on the game's own D3D12 device and direct queue (build 1 groundwork).
+// Loads openxr_loader.dll from dir. Logs the runtime and the headset.
+bool XrInit(const wchar_t* dir);
+// Starts the session once the game's device and queue are known. Eye image size is the game's eye copy size.
+bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiFormat);
+bool XrRunning();
+// Display rate of the headset, from the runtime's frame period (0 until known).
+double XrDisplayHz();
+// Present thread: both eye images are final (state COPY_SOURCE). Copies them to the swapchains and ends the frame.
+void XrSubmit(void* leftEye, void* rightEye);
+// Screen placement for the stereo screen used in groundwork: distance and width in metres.
+void XrSetScreen(float distance, float width);
+void XrRecenter();
+// Lab: a status line every few seconds (frames begun, submitted, dropped).
+void XrStats();

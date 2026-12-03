@@ -53,6 +53,41 @@ static std::atomic<int> g_eyeArmed{0};   // number of eye copies still to grab t
 static std::wstring g_eyeName;
 static int g_eyeSeen;
 
+// ---- VR eyes: every frame, each eye copy (mode 4) is copied on into one of our own textures, in the game's list ----
+static std::atomic<bool> g_eyesOn{false};
+static std::atomic<int> g_eyeThisFrame{0};
+static ID3D12Resource* g_eyeTex[2];
+static std::atomic<int> g_eyeW{0}, g_eyeH{0}, g_eyeFmt{0};
+static void (*g_eyeCallback)(void*, void*);
+static std::atomic<uint64_t> g_eyePairs{0}, g_eyeMissing{0};
+
+static bool EnsureEyeTex(const D3D12_RESOURCE_DESC& like) {
+  if (g_eyeTex[0] && g_eyeW.load() == (int)like.Width && g_eyeH.load() == (int)like.Height) return true;
+  if (g_eyeTex[0]) return false;  // size change mid-run: not handled in groundwork
+  D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC d = like; d.Flags = D3D12_RESOURCE_FLAG_NONE; d.MipLevels = 1; d.Alignment = 0;
+  for (int e = 0; e < 2; e++)
+    if (FAILED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, IID_PPV_ARGS(&g_eyeTex[e])))) {
+      Log("EYES could not make eye textures"); return false;
+    }
+  g_eyeW = (int)like.Width; g_eyeH = (int)like.Height; g_eyeFmt = (int)like.Format;
+  Log("EYES own eye textures %llux%u format %d", like.Width, like.Height, like.Format);
+  return true;
+}
+
+static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, const D3D12_RESOURCE_DESC& d) {
+  int e = g_eyeThisFrame++;
+  if (e > 1 || !EnsureEyeTex(d)) return;
+  D3D12_RESOURCE_BARRIER b[2] = {};
+  for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+  b[0].Transition.pResource = gameEye; b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  b[1].Transition.pResource = g_eyeTex[e]; b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+  list->ResourceBarrier(2, b);
+  g_origCopyResource(list, g_eyeTex[e], gameEye);
+  for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+  list->ResourceBarrier(2, b);
+}
+
 static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {
   if (!r) { snprintf(out, n, "%s null", what); return; }
   D3D12_RESOURCE_DESC d = r->GetDesc();
@@ -67,6 +102,10 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
   if (g_traceFrames.load() > 0) {
     char a[200], b[200]; DescLine("src", src, a, sizeof a); DescLine("dst", dst, b, sizeof b);
     Log("COPY %s #%d list %p %s | %s", kind, idx, list, a, b);
+  }
+  if (g_eyesOn.load() && strcmp(kind, "resource") == 0 && src) {
+    D3D12_RESOURCE_DESC sd = src->GetDesc();
+    if (sd.Width == d.Width && sd.Height == d.Height) EyeCopy(list, dst, d);
   }
   bool eyeGrab = false;
   std::wstring eyePath;
@@ -217,6 +256,11 @@ static thread_local int t_depth = 0;
 static void OnPresent(IDXGISwapChain* chain) {
   ++g_presents;
   int idx = g_copyIndex.exchange(0);
+  int eyes = g_eyeThisFrame.exchange(0);
+  if (g_eyesOn.load()) {
+    if (eyes == 2 && g_eyeCallback) { ++g_eyePairs; g_eyeCallback(g_eyeTex[0], g_eyeTex[1]); }
+    else ++g_eyeMissing;
+  }
   if (g_eyeArmed.load() > 0) { Log("EYES frame ended with %d eye copies not seen", g_eyeArmed.load()); g_eyeArmed = 0; }
   if (g_eyeReq.exchange(0)) { g_eyeSeen = 0; g_eyeArmed = 2; Log("EYES armed at present %llu", g_presents.load()); }
   if (g_traceFrames.load() > 0) { Log("COPY frame end, %d big copies, present %llu", idx, g_presents.load()); g_traceFrames--; }
@@ -316,3 +360,9 @@ void CaptureSnap(const wchar_t* path) {
 void CaptureTrace(int frames) { g_traceFrames = frames; }
 void CaptureGrabCopy(int index, const wchar_t* path) { g_grabName = path; g_grabIndex = index; g_grabArmed = 1; }
 void CaptureGrabEyes(const wchar_t* base) { g_eyeName = base; g_eyeReq = 1; }
+
+void CaptureEyes(bool on, void (*callback)(void*, void*)) { g_eyeCallback = callback; g_eyesOn = on; Log("EYES per-frame eye copies %s", on ? "on" : "off"); }
+bool CaptureEyeInfo(int* w, int* h, int* fmt) { *w = g_eyeW; *h = g_eyeH; *fmt = g_eyeFmt; return g_eyeW.load() > 0; }
+void CaptureEyeStats(unsigned long long* pairs, unsigned long long* missing) { *pairs = g_eyePairs; *missing = g_eyeMissing; }
+void* CaptureGameDevice() { return g_device; }
+void* CaptureGameQueue() { return g_queue.load(); }
