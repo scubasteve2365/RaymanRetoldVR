@@ -9,7 +9,7 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 - Steam on RigB: Steve's account, **online** (Steve 2026-12-03, offline did not work with this game). Launch through Steam Play (`lab.json` launch steam). `tools\steam_state.py` checks Steam runs on his account; online is logged only. Never launch while he plays it on RigA. Ubisoft cloud save sync was still on at the probe 1 run: asked Steve.
 - Saves: Ubisoft Connect folder (RE_NOTES "Saves and settings"), backed up to `C:\VRLab\backups\RaymanRetoldVR\saves_2026-12-03_1435\`. Lab slot is `saveslot_1.save` (slot 2); Steve's `saveslot_0.save` untouched.
 - Probe 1 run 2026-12-03 (RE_NOTES "Probe 1 run"): 60 cap lifted by writing the two limit globals, game speed 1.000 at 72 and uncapped. Engine Stereo3D mode 2 gives two eyes in one frame at 72 fps, but gameplay picture is streaked (packing pass, not verified which). Zero-difference control not valid yet.
-- Report sent to Steve with the Phase 1 decisions; waiting on his answers before build 1.
+- Steve answered cap/tick, stereo route and cloud sync (2026-12-03). Items 4 to 7 (RT reflections off, HUD on stage, stage rows in build 1, DLSS per eye after measuring) go ahead on the recommendation unless he says otherwise.
 - Next (probe 2): screensize address from the SET_STEREO_SCREEN_SIZE callback (0x848AFD8), capture each eye from the engine's targets (lead `Gfx_View::SaveStereoTex`), stereo check by script on those, find which pass streaks the packed frame, signature for the framework singleton.
 
 ## How to launch on RigB
@@ -31,7 +31,7 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 |---|---|---|
 | Native stereo solved | Applies | Engine has its own Stereo3D path (HOOK_MAP); first test in the feasibility evening |
 | DLSS in both eyes (only if the gate needs it) | Applies, likely needed | Streamline in the folder; `Gfx_DLSS::UpscaleInternal` takes the view |
-| VSync off, frame limits off, mod's own cap | **Needs Steve** (asked 2026-12-03) | Recommend: mod writes the limit globals to the headset rate, game keeps its fixed 1/60 tick with interpolation. Measured speed 1.000 at 72 |
+| VSync off, frame limits off, mod's own cap | Decided (Steve 2026-12-03) | Mod writes the limit globals to the headset rate, game keeps its fixed 1/60 tick with blending, unless the blending looks obviously blurry in the headset. Measured speed 1.000 at 72 |
 | Six VR-unfriendly effects off | Applies | AO, SSR, motion blur, chromatic aberration, bloom are engine settings; film grain not registered. Menu not seen yet |
 | Ray-traced reflections | **Needs Steve** | Recommend off on RigB |
 | RigB starting settings (about Medium, DLSS Balanced) | Applies | |
@@ -45,7 +45,8 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 | Xbox pad plus keyboard key | Applies | |
 | RigB virtual display above 60 Hz | Applies | |
 | Offline only | Moot | Steam stays online (Steve 2026-12-03); online features never used |
-| Ubisoft cloud save sync on RigB | **Needs Steve** (asked 2026-12-03) | Still on; the lab slot may sync to his account |
+| Ubisoft cloud save sync on RigB | Decided (Steve 2026-12-03) | Left on: he has no active playthrough of this game |
+| Stereo route | Decided (Steve 2026-12-03) | Fix the engine's built-in Stereo3D path first; own second view only if that stalls |
 
 ## LESSONS_LEARNED.md entries checked (2026-12-03)
 
