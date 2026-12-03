@@ -10,7 +10,8 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 - Saves: Ubisoft Connect folder (RE_NOTES "Saves and settings"), backed up to `C:\VRLab\backups\RaymanRetoldVR\saves_2026-12-03_1435\`. Lab slot is `saveslot_1.save` (slot 2); Steve's `saveslot_0.save` untouched.
 - Probe 1 run 2026-12-03 (RE_NOTES "Probe 1 run"): 60 cap lifted by writing the two limit globals, game speed 1.000 at 72 and uncapped. Engine Stereo3D mode 2 gives two eyes in one frame at 72 fps, but gameplay picture is streaked (packing pass, not verified which). Zero-difference control not valid yet.
 - Steve answered cap/tick, stereo route and cloud sync (2026-12-03). Items 4 to 7 (RT reflections off, HUD on stage, stage rows in build 1, DLSS per eye after measuring) go ahead on the recommendation unless he says otherwise.
-- Next (probe 2): screensize address from the SET_STEREO_SCREEN_SIZE callback (0x848AFD8), capture each eye from the engine's targets (lead `Gfx_View::SaveStereoTex`), stereo check by script on those, find which pass streaks the packed frame, signature for the framework singleton.
+- Probe 2 (2026-12-03, RE_NOTES "Probe 2"): the squeezed modes streak; Stereo3D mode 4 renders both eyes full size with DLSS, post and HUD, and the engine copies each finished eye out (SaveStereoTex). Grabbed both eyes of one gameplay frame: zero-difference passes, dy 0, eye distance moves them. Two eyes cost 415 to 265 fps uncapped, hold 72 at speed 1.000.
+- Next: build 1 groundwork on that route: take each eye's copy as the OpenXR eye image, drive the eye camera from the headset (EYE_SETUP_BODY), limit = OpenXR display rate, signature for the framework singleton, launch.py retries once on the Ubisoft Connect start failure.
 
 ## How to launch on RigB
 

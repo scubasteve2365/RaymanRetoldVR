@@ -70,3 +70,36 @@ Step mode 2 (fixed 1/60 with accumulator) all run, no mode change seen (title, i
 - Stereo by script on the 0.065 pair (desktop grab, streaky): dx median -39 px, dy median 0, mean |dy| 2.0 px over 51 tiles. Too few clean tiles to trust.
 
 **Graphics menu (Settings > Graphics, read from screenshots):** Brightness; Monitor; Display mode (Window, 3 choices); Resolution (1920x1061); Quality (Medium*, 4 presets); Vertical sync (Off, 5 choices); Frame Generation (Off, 4 choices); Upscaler type (Temporal Anti-aliasing, FSR, Intel XeSS, NVIDIA DLSS: no Off); Upscaler mode (Fixed, 3 choices); Upscaler quality (Balanced, 6 choices); Advanced: Motion blur (Off), Shadow quality (Medium), Global illumination quality (Medium), Global illumination resolution (Low), Raytraced specular reflections (Off), its resolution (High, greyed), Post effect resolution (90), Post effect upscale method (Lanczos), Reflection probe resolution (512), Spotlight shadow update count (8), Spotlight shadow resolution (512). Display tab: Camera shake (Off) and accessibility. **Not in the menu**: ambient occlusion, SSR, bloom, chromatic aberration, depth of field, film grain, lens distortion, frame rate limit. Of the six VR-unfriendly effects only motion blur has a menu row; the rest go through the engine setting globals (HOOK_MAP section 5). The intro cinematic shows strong depth of field and colour fringing (chromatic aberration likely on).
+
+## Probe 2, 2026-12-03 16:02 to 16:34 (buildid 26720422, flat 1920x1061, Medium*, DLSS Balanced; probes 2, 2b, 2c)
+
+Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\probe2\` (PNG copies of the grabs), logs `probe2_run1.log`, `probe2b_run.log`, `probe2c_run.log` in the same date folder.
+
+**Launch.** Steam Play launches fail about every other time: Ubisoft Connect logs `FATAL DataUser.cpp (195) Cannot switch modes after logging in.` right after `Login Type: ticket, platform: Steam` and the game exits after the mod's EXE line. Launching again works. Seen at 15:57 and 16:23 (and on 2026-11-25 in the same log). The game itself does nothing wrong; it is Ubisoft Connect's start race. Not a reason to stop, but count it: every attempt may cost a Denuvo check.
+
+**Input.** The virtual pad works in menus and play; the pause menu's tab keys (E, RB) did nothing in the in-game Settings this run. Enter does not pick a save slot; pad A does.
+
+**New probe tools (system D3D12 and DXGI vtables only, no game code):**
+- `snap <name>`: back buffer copy at Present to `C:\VRLab\evidence\RaymanRetoldVR\snaps\<name>.bmp`.
+- `trace <n>`: logs every CopyTextureRegion / CopyResource into a 2D texture 800+ wide for n frames.
+- `grabcopy <k> <name>`, `grabeyes <name>`: copy the destination right after the game's copy, in the game's own command list (barrier COPY_DEST to COPY_SOURCE and back).
+- `poke/peek <rva> <b|i|f> [value]`: engine globals, writable data only.
+- Screen size global fixed: 0x848AFD8 (eye distance + 4), value 1.2 at start.
+
+**What streaks.** Side-by-side (mode 2) and top/bottom (mode 3), the two modes that squeeze each eye into half the target, streak in gameplay (vertical strips about 10 to 20 px wide, each showing the scene shifted: `zoom_cmp.png`). Static scene, so not temporal. Turning off chromatic aberration (0x8455FC8), vignette (0x8CA6B80), bloom (0x8455F90), AO (0x8CFFD12) and sharpening (0x8CA6750) by poke changed nothing (and whether those pokes took effect is not verified). Reading: a tiled screen pass in gameplay computes tile positions from the full width while each eye is half width. The cinematic does not use it. Mode 3 even leaves the bottom eye black. Not fixed: no need, see below.
+
+**What works: mode 4 (red/green).** It renders each eye at full size, through the whole pipeline (DLSS, post, HUD), into the back buffer, and after each eye `Gfx_View::SaveStereoTex` copies the back buffer into a stereo texture (seen by trace: one `CopyResource` per eye, src the swap chain buffer 1920x1061 RGBA8, dst a 1920x1061 RGBA8 texture, flags 0x24; two per frame, the buffers alternate between frames). The composite to red/green comes after; on screen it shows a ghosted full-colour blend. Mode 1 ("On", OS stereo) costs nothing and shows one eye: no second eye without OS stereo.
+
+**Eye pair from one frame (gameplay, mode 4, grabbed between two Presents, `grabeyes`):**
+
+| Check | Result |
+|---|---|
+| Eye distance 0, eye 0 vs eye 1 | 753k of 2,037k pixels differ, only 955 by more than 8 levels (max 74): same picture apart from noise and TAA. Zero-difference control passes at that tolerance |
+| Eye distance 0.065, stereo by script | 103 tiles, dx median -45 px (10..90%: -51..-39), dy median 0, mean abs dy 0.03 px |
+| Streak score (vertical/horizontal gradient) | eye 0 1.05, eye 1 1.04, mono 1.05 (streaky side-by-side 0.51) |
+| HUD | drawn in both eyes |
+| Eye 0 is the left eye | likely (uncrossed disparity has the expected sign); not proven by a marker |
+
+**Cost (RTX 4090, 1920x1061 per eye, DLSS Balanced, limit 1000):** mono 415 fps, mode 4 two full eyes 265 fps, side-by-side 276 fps. With the limit at 72: 72.00 fps, game speed 1.000 in mode 4.
+
+**Not verified yet:** that a frame number written by the mod matches in both eyes (they are copied between the same two Presents, which is the same frame, but no stamp); that the eye camera can take headset poses and projection (EYE_SETUP_BODY is the place); DLSS history per eye (it ran with two eyes and looked clean in a still scene, motion not checked).
