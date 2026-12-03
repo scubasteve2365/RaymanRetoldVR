@@ -135,7 +135,9 @@ static std::atomic<int> g_eyeWriteOn{0};  static std::atomic<float> g_eyeWrite{0
 static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0};
 static std::atomic<int> g_stateReq{0};
 static std::atomic<int> g_vrOn{0};
-static std::atomic<float> g_fakeHz{0};  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
+static std::atomic<float> g_fakeHz{0};
+static std::atomic<int> g_camOverride{0};   // 1: eyes from the headset
+static void HeadForFrame();  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
 
 // ---------------- pokes ----------------
 struct Poke { uint32_t rva; char type; double value; };
@@ -199,6 +201,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
   }
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
+  if (g_vrOn && g_camOverride) HeadForFrame();
   if (g_focusSleepOff && app) app[0x64B] = 0;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
@@ -274,6 +277,114 @@ static bool PatchCallSite(uint8_t* callInsn, void* newTarget, void** oldTarget) 
   return true;
 }
 
+// ---------------- eye cameras ----------------
+// EYE_SETUP_CALL (exe+406AF8D): the loop calls the per-eye setup (this = view, out, source camera, eye 0 centre / 1 left / 2 right).
+// VIEWDATA_IN_EYE (exe+406D197): inside it, the finished eye camera record goes into the view data. Both are call sites in
+// .tls, not protected bodies. The wrapper of the inner one may replace the eye camera with one driven by the headset.
+using EyeSetupFn = void*(__fastcall*)(void*, void*, void*, uint64_t);
+using ViewDataFn = void*(__fastcall*)(void*, void*, void*);
+using SetMatFn = void(__fastcall*)(void*, const float*);
+using SetFloatFn = void(__fastcall*)(void*, float);
+using SetVec2Fn = void(__fastcall*)(void*, const float*);
+static EyeSetupFn g_origEyeSetup;
+static ViewDataFn g_origViewData;
+static SetMatFn g_camSetTransform;
+static SetFloatFn g_camSetFov, g_camSetAspect;
+static SetVec2Fn g_camSetOffset;
+static thread_local int t_eye = -1;
+static std::atomic<int> g_camLog{0};        // log the next n eye camera records
+static std::atomic<float> g_worldScale{1.0f};  // game units per metre of head movement
+static std::atomic<int> g_backSign{1};      // +1: row 2 of the camera matrix points back (OpenXR +Z); -1: it points forward
+static std::atomic<int> g_fovHorizontal{0}; // the record's field of view is horizontal (1) or vertical (0)
+static std::atomic<int> g_recenterHead{1};
+static float g_headPose[2][7], g_headTan[2][4];
+static bool g_headValid;
+static float g_origin[3], g_originYaw;
+
+static void QRot(const float q[4], const float v[3], float out[3]) {
+  // v' = q v q*
+  float x = q[0], y = q[1], z = q[2], w = q[3];
+  float tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  out[0] = v[0] + w * tx + (y * tz - z * ty);
+  out[1] = v[1] + w * ty + (z * tx - x * tz);
+  out[2] = v[2] + w * tz + (x * ty - y * tx);
+}
+
+static void HeadForFrame() {
+  g_headValid = XrLocateEyes(g_headPose, g_headTan);
+  if (!g_headValid) return;
+  if (g_recenterHead.exchange(0)) {
+    for (int i = 0; i < 3; i++) g_origin[i] = (g_headPose[0][4 + i] + g_headPose[1][4 + i]) * 0.5f;
+    float f[3], fw[3] = {0, 0, -1}; QRot(g_headPose[0], fw, f);
+    g_originYaw = atan2f(-f[0], -f[2]);
+    Log("CAM head origin %.3f %.3f %.3f yaw %.1f deg", g_origin[0], g_origin[1], g_origin[2], g_originYaw * 57.2958f);
+  }
+}
+
+static void LogRecord(const char* tag, int eye, const uint8_t* r) {
+  const float* m = (const float*)r;
+  Log("CAM %s eye %d row0 %.3f %.3f %.3f %.3f | row1 %.3f %.3f %.3f %.3f | row2 %.3f %.3f %.3f %.3f | pos %.3f %.3f %.3f | near %.3f far %.1f fov %.4f aspect %.4f offset %.4f %.4f",
+      tag, eye, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14],
+      *(float*)(r + 0xF8), *(float*)(r + 0xFC), *(float*)(r + 0x100), *(float*)(r + 0x104), *(float*)(r + 0x108), *(float*)(r + 0x10C));
+}
+
+static void OverrideEye(int eye, uint8_t* rec) {
+  int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
+  if (v < 0 || v > 1 || !g_headValid) return;
+  const float* m = (const float*)rec;
+  float R[3] = {m[0], m[1], m[2]}, U[3] = {m[4], m[5], m[6]}, B[3] = {m[8] * g_backSign, m[9] * g_backSign, m[10] * g_backSign};
+  // Centre of the engine's two eyes = the game camera: undo the engine's own sideways eye offset.
+  float half = (eye == 1 ? 1.f : -1.f) * (g_eyeDist ? *g_eyeDist : 0.f) * 0.5f;
+  float C[3] = {m[12] + R[0] * half, m[13] + R[1] * half, m[14] + R[2] * half};
+  // Head pose relative to the recentred origin, yaw removed.
+  float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
+  float d[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
+  float p[3] = {cy * d[0] + sy * d[2], d[1], -sy * d[0] + cy * d[2]};
+  float qy[4] = {0, sinf(-g_originYaw / 2), 0, cosf(-g_originYaw / 2)};
+  const float* q = g_headPose[v];
+  // q' = qy * q
+  float qr[4] = {qy[3] * q[0] + qy[0] * q[3] + qy[1] * q[2] - qy[2] * q[1],
+                 qy[3] * q[1] - qy[0] * q[2] + qy[1] * q[3] + qy[2] * q[0],
+                 qy[3] * q[2] + qy[0] * q[1] - qy[1] * q[0] + qy[2] * q[3],
+                 qy[3] * q[3] - qy[0] * q[0] - qy[1] * q[1] - qy[2] * q[2]};
+  float ax[3][3]; const float unit[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  for (int i = 0; i < 3; i++) QRot(qr, unit[i], ax[i]);
+  alignas(16) float out[16] = {};
+  float k = g_worldScale;
+  for (int c = 0; c < 3; c++) {
+    out[0 + c] = ax[0][0] * R[c] + ax[0][1] * U[c] + ax[0][2] * B[c];
+    out[4 + c] = ax[1][0] * R[c] + ax[1][1] * U[c] + ax[1][2] * B[c];
+    float back = ax[2][0] * R[c] + ax[2][1] * U[c] + ax[2][2] * B[c];
+    out[8 + c] = back * g_backSign;
+    out[12 + c] = C[c] + k * (p[0] * R[c] + p[1] * U[c] + p[2] * B[c]);
+  }
+  out[3] = m[3]; out[7] = m[7]; out[11] = m[11]; out[15] = m[15];
+  g_camSetTransform(rec, out);
+  const float* t = g_headTan[v];  // left, right, up, down
+  float fov = g_fovHorizontal ? 2 * atanf((t[0] + t[1]) / 2) : 2 * atanf((t[2] + t[3]) / 2);
+  if (*(float*)(rec + 0x100) > 3.2f) fov *= 57.29578f;  // the record keeps degrees
+  g_camSetFov(rec, fov);
+  g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
+  alignas(16) float off[4] = {(t[1] - t[0]) / (t[0] + t[1]), (t[2] - t[3]) / (t[2] + t[3]), 0, 0};
+  g_camSetOffset(rec, off);
+}
+
+static void* __fastcall ViewDataHook(void* view, void* rec, void* out) {
+  int eye = t_eye;
+  if (eye >= 0) {
+    if (g_camOverride && g_vrOn) OverrideEye(eye, (uint8_t*)rec);
+    if (g_camLog > 0) { g_camLog--; LogRecord(g_camOverride ? "after" : "engine", eye, (const uint8_t*)rec); }
+  }
+  return g_origViewData(view, rec, out);
+}
+
+static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t eye) {
+  t_eye = (int)(eye & 0xFFFFFFFF);
+  void* r = g_origEyeSetup(view, out, src, eye);
+  t_eye = -1;
+  return r;
+}
+
 // ---------------- VR start ----------------
 static void SubmitEyes(void* l, void* r) { XrSubmit(l, r); }
 static DWORD WINAPI VrStartThread(void*) {
@@ -309,7 +420,22 @@ static void HandleCommand(const std::string& line) {
   }
   else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
   else if (c == "screen") { float dd = 2.5f, ww = 3.2f; sscanf(line.c_str(), "%*s %f %f", &dd, &ww); XrSetScreen(dd, ww); Log("CMD screen %.2f m away, %.2f m wide", dd, ww); }
-  else if (c == "recenter") { XrRecenter(); Log("CMD recenter"); }
+  else if (c == "recenter") { XrRecenter(); g_recenterHead = 1; Log("CMD recenter"); }
+  else if (c == "winsize") {
+    int ww = 0, hh = 0; sscanf(line.c_str(), "%*s %d %d", &ww, &hh);
+    struct F { DWORD pid; HWND h; } f{GetCurrentProcessId(), nullptr};
+    EnumWindows([](HWND h, LPARAM l) -> BOOL { auto* f = (F*)l; DWORD p = 0; GetWindowThreadProcessId(h, &p);
+      if (p == f->pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { f->h = h; return FALSE; } return TRUE; }, (LPARAM)&f);
+    if (!f.h || ww <= 0 || hh <= 0) { Log("CMD winsize: no window or bad size"); return; }
+    RECT r{0, 0, ww, hh}; AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(f.h, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(f.h, GWL_EXSTYLE));
+    SetWindowPos(f.h, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT c; GetClientRect(f.h, &c); Log("CMD winsize asked %dx%d, client now %ldx%ld", ww, hh, c.right, c.bottom);
+  }
+  else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
+  else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrSetProjection(g_camOverride != 0); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
+  else if (c == "scale") { g_worldScale = (float)atof(arg); Log("CMD world scale %.3f game units per metre", (float)g_worldScale); }
+  else if (c == "backsign") { g_backSign = atoi(arg) < 0 ? -1 : 1; Log("CMD camera row 2 sign %d", (int)g_backSign); }
+  else if (c == "fovh") { g_fovHorizontal = atoi(arg); Log("CMD record fov horizontal %d", (int)g_fovHorizontal); }
   else if (c == "snap") {
     std::string dir = "C:/VRLab/evidence/RaymanRetoldVR/snaps";
     CreateDirectoryA("C:/VRLab/evidence/RaymanRetoldVR", nullptr); CreateDirectoryA(dir.c_str(), nullptr);
@@ -439,6 +565,25 @@ static DWORD WINAPI StartThread(void*) {
     Log("HOOK frame call at exe+%X -> frame function exe+%X: %s", (unsigned)(pFrame + 3 - g_base),
         old ? (unsigned)((uint8_t*)old - g_base) : 0, ok ? "in place" : "FAILED");
   } else Log("HOOK frame call NOT FOUND: no tick log this run");
+  {
+    Sig sEyeCall{"EYE_SETUP_CALL", "4D 8B 47 10 4C 89 F9 48 89 F2 41 89 D9 E8 ?? ?? ?? ?? 4A 8D 0C 37 48 81 C1 60 60 03 00", 0x406AF80};
+    Sig sViewData{"VIEWDATA_IN_EYE", "4C 8D 86 20 01 00 00 48 89 F1 48 89 FA E8 ?? ?? ?? ?? 48 89 F0", 0x406D18A};
+    Sig sSetTr{"CAM_SET_TRANSFORM", "C5 F8 28 02 C5 F8 C2 01 04 C4 E2 79 0E C0 75 3A C5 F8 28 42 10", 0x1BBEBE0};
+    Sig sSetFov{"CAM_SET_FOV", "C5 FA 10 81 00 01 00 00 C5 F8 2E C1 75 02 7B 12", 0x1BBEA70};
+    Sig sSetAsp{"CAM_SET_ASPECT", "C5 FA 10 81 04 01 00 00 C5 F8 2E C1 75 02 7B 12", 0x1BBEAE0};
+    Sig sSetOff{"CAM_SET_PROJ_OFFSET", "C5 FB 10 89 08 01 00 00 C5 FB 10 02 C5 F0 C2 C8 04 C5 F0 C6 C9 50 C4 E2 79 0F C9 74 1F", 0x1BBEBA0};
+    uint8_t* pE = FindOnce(sEyeCall); uint8_t* pV = FindOnce(sViewData);
+    g_camSetTransform = (SetMatFn)FindOnce(sSetTr); g_camSetFov = (SetFloatFn)FindOnce(sSetFov);
+    g_camSetAspect = (SetFloatFn)FindOnce(sSetAsp); g_camSetOffset = (SetVec2Fn)FindOnce(sSetOff);
+    if (pE && pV && g_camSetTransform && g_camSetFov && g_camSetAspect && g_camSetOffset) {
+      void* o1 = nullptr; void* o2 = nullptr;
+      bool a = PatchCallSite(pE + 13, (void*)&EyeSetupHook, &o1);
+      bool b = PatchCallSite(pV + 13, (void*)&ViewDataHook, &o2);
+      g_origEyeSetup = (EyeSetupFn)o1; g_origViewData = (ViewDataFn)o2;
+      Log("HOOK eye setup call %s (-> exe+%X), view data call %s (-> exe+%X)", a ? "in place" : "FAILED", o1 ? (unsigned)((uint8_t*)o1 - g_base) : 0,
+          b ? "in place" : "FAILED", o2 ? (unsigned)((uint8_t*)o2 - g_base) : 0);
+    } else Log("HOOK eye camera hooks not installed: a signature is missing");
+  }
   CaptureStart();
   CreateThread(nullptr, 0, CommandThread, nullptr, 0, nullptr);
   return 0;

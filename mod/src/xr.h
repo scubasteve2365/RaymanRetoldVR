@@ -17,3 +17,8 @@ void XrSetScreen(float distance, float width);
 void XrRecenter();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();
+// Game thread: newest eye poses in the LOCAL space and the eye tangents (left, right, up, down; positive numbers).
+// pose: qx qy qz qw px py pz. False until the runtime gives a frame.
+bool XrLocateEyes(float pose[2][7], float tans[2][4]);
+// Projection layer with the poses the eyes were drawn with (camera from the headset), or the stereo screen quads.
+void XrSetProjection(bool on);

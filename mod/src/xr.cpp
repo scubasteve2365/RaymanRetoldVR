@@ -72,6 +72,10 @@ static std::atomic<uint64_t> g_begun{0}, g_submitted{0}, g_noFrame{0}, g_endFail
 // Screen placement (local space), set at the first frame and on recenter.
 static std::atomic<float> g_screenDist{2.5f}, g_screenWidth{3.2f};
 static std::atomic<bool> g_recenter{true};
+static std::atomic<bool> g_projection{false};
+static std::mutex g_viewLock;
+static XrView g_drawnViews[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+static bool g_haveDrawn;
 static XrPosef g_screenPose{{0, 0, 0, 1}, {0, 0, -2.5f}};
 
 // Copy work, one allocator and list per swapchain image slot, guarded by a fence.
@@ -332,10 +336,29 @@ void XrSubmit(void* leftEye, void* rightEye) {
     quad[e].size = {width, width * (float)g_h / (float)g_w};
     layers[e] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad[e]);
   }
+  XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+  XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+  bool useProj = false;
+  if (g_projection.load()) {
+    std::lock_guard<std::mutex> vl(g_viewLock);
+    if (g_haveDrawn) {
+      for (int e = 0; e < 2; e++) {
+        pv[e].pose = g_drawnViews[e].pose;
+        pv[e].fov = g_drawnViews[e].fov;
+        pv[e].subImage.swapchain = g_chain[e];
+        pv[e].subImage.imageRect = {{0, 0}, {g_w, g_h}};
+      }
+      proj.space = g_local;
+      proj.viewCount = 2;
+      proj.views = pv;
+      layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&proj);
+      useProj = true;
+    }
+  }
   XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
   ei.displayTime = t;
   ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-  ei.layerCount = 2;
+  ei.layerCount = useProj ? 1 : 2;
   ei.layers = layers;
   XrResult r = p_xrEndFrame(g_sess, &ei);
   g_frameOpen = false;
@@ -352,3 +375,30 @@ void XrStats() {
       b - lb, s - ls, n - ln);
   lb = b; ls = s; ln = n;
 }
+
+bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
+  if (!g_running) return false;
+  XrTime t;
+  { std::lock_guard<std::mutex> l(g_frameLock); t = g_frameTime; }
+  if (!t) return false;
+  XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
+  li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+  li.displayTime = t + g_periodNs.load();  // the eyes drawn now are shown about one frame later
+  li.space = g_local;
+  XrViewState vs{XR_TYPE_VIEW_STATE};
+  XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+  uint32_t n = 0;
+  if (XR_FAILED(p_xrLocateViews(g_sess, &li, &vs, 2, &n, v)) || n < 2) return false;
+  if (!(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
+  { std::lock_guard<std::mutex> l(g_viewLock); g_drawnViews[0] = v[0]; g_drawnViews[1] = v[1]; g_haveDrawn = true; }
+  for (int e = 0; e < 2; e++) {
+    const XrPosef& p = v[e].pose;
+    float o[7] = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w, p.position.x, p.position.y, p.position.z};
+    memcpy(pose[e], o, sizeof o);
+    tans[e][0] = tanf(-v[e].fov.angleLeft); tans[e][1] = tanf(v[e].fov.angleRight);
+    tans[e][2] = tanf(v[e].fov.angleUp); tans[e][3] = tanf(-v[e].fov.angleDown);
+  }
+  return true;
+}
+
+void XrSetProjection(bool on) { g_projection = on; Log("XR layer: %s", on ? "projection (eyes drawn from the headset pose)" : "stereo screen (two quads)"); }
