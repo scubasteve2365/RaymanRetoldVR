@@ -5,6 +5,8 @@
 // OpenXR on the game's own D3D12 device and direct queue (build 1 groundwork).
 // Loads openxr_loader.dll from dir. Logs the runtime and the headset.
 bool XrInit(const wchar_t* dir);
+// The per-eye size the runtime asks for, and its largest (after XrInit).
+bool XrRecommendedSize(int* w, int* h, int* maxW, int* maxH);
 // Starts the session once the game's device and queue are known. Eye image size is the game's eye copy size.
 bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiFormat);
 bool XrRunning();

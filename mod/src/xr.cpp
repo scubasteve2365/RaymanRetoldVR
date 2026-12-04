@@ -111,6 +111,8 @@ static bool Fn(const char* name, T& out) {
   return true;
 }
 
+static int g_recW, g_recH, g_maxW, g_maxH;
+bool XrRecommendedSize(int* w, int* h, int* mw, int* mh) { *w = g_recW; *h = g_recH; *mw = g_maxW; *mh = g_maxH; return g_recW > 0; }
 bool XrInit(const wchar_t* dir) {
   if (g_inst) return true;
   std::wstring path = std::wstring(dir) + L"\\openxr_loader.dll";
@@ -153,7 +155,8 @@ bool XrInit(const wchar_t* dir) {
   p_xrEnumerateViewConfigurationViews(g_inst, g_sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &n, nullptr);
   std::vector<XrViewConfigurationView> v(n, {XR_TYPE_VIEW_CONFIGURATION_VIEW});
   p_xrEnumerateViewConfigurationViews(g_inst, g_sys, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, n, &n, v.data());
-  if (n >= 2) Log("XR headset '%s', recommended %ux%u per eye", sp.systemName, v[0].recommendedImageRectWidth, v[0].recommendedImageRectHeight);
+  if (n >= 2) { Log("XR headset '%s', recommended %ux%u per eye", sp.systemName, v[0].recommendedImageRectWidth, v[0].recommendedImageRectHeight);
+    g_recW = (int)v[0].recommendedImageRectWidth; g_recH = (int)v[0].recommendedImageRectHeight; g_maxW = (int)v[0].maxImageRectWidth; g_maxH = (int)v[0].maxImageRectHeight; }
   return true;
 }
 

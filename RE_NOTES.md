@@ -172,3 +172,22 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 - Snapshot: menu button or `snapshot`, both eyes as JPEGs in `<game>\vrlab_snaps` with index.txt; verified 11:19 (`111925_1_left.jpg`, `_right.jpg`).
 - Gameplay walk 11:19 to 11:20: 71.69 to 72.00 fps, speed 0.9956 to 1.0014. Log `2026-12-04\2026-12-04_build3_lab.log`.
 - Not verified: the window change when the game is in exclusive full screen on RigA.
+
+## Build 4: eyes at the headset's size, apart from the window, 2026-12-04 16:00 to 16:33 (buildid 26720422, version.dll sha256 c98a5dee2289e59b...)
+
+**How the game picks its render size (probes 16:04 to 16:18, title screen, RigB):**
+- A bigger back buffer alone (ResizeBuffers forced to 2560x2560) is not enough: the game draws at the window's size in the top-left corner (`2026-12-04\155519_b4_buf.png`).
+- WM_SIZE: the game never gets one. Its window procedure handles WM_WINDOWPOSCHANGED (0x47) itself and does not call DefWindowProc for it. A WM_SIZE sent by hand and a rewritten WM_SIZE changed nothing.
+- GetClientRect is called only by gameoverlayrenderer64.dll, overlay64.dll and our own DLL; forcing it changed nothing. Rewriting the WINDOWPOS size in WM_WINDOWPOSCHANGED changed nothing.
+- **The game calls GetWindowRect from its own code at exe+0x2CA4E4D** (in the MGW_WindowThreadPC code, next to CreateSwapChain at 0x2CA69B0) while handling WM_WINDOWPOSCHANGED, and makes its buffers that size less the frame. Verified live: with GetWindowRect grown by (forced client - real client) for callers inside the exe, a 1920x1000 window gave "ResizeBuffers game asked 2560x2560" and a full 2560x2560 picture (16:18, `2026-12-04\161814_cs2.png`). dxgi.dll calls GetWindowInfo every present; not used for the size.
+- The hook is on user32 GetWindowRect (an import, not game code), filtered by return address. Desktop window, Steam overlay and DXGI see the real window.
+
+**The 16:9 shape is kept by the game:** at 2560x2560 and 2560x2400 the picture was 2560x1440 with black bars above and below (eye bbox y 560..2000 and 480..1920), also with the aspect global 0x836224C poked to 1.0 every frame through a resize. Wider than 16:9 up to about 1.81 fills; taller or square never does. So build 4 draws each eye 16:9.
+
+**Build 4 eye size:** W x H = 16:9 with the same pixel count as OpenXR's recommended per-eye size, times the Resolution % (50 to 200, default 100, per side), W a multiple of 16. RigB null headset (4200x3652) gives 5216x2934; RigA Pimax (4056x3528) gives 5040x2835. The desktop window is set to a normal 1920x1080 window (1920x1061 on RigB's screen). Applies at the next launch. Old ini key `EyeSize` is ignored; new key `Resolution`.
+
+**Lab check (gameplay, prologue forest, 16:30):**
+- VR session 5216x2934, eye images fill the whole frame (bbox 0,0,5216,2934 both eyes).
+- Uncapped at the null's 144 Hz: 80 fps (raw dt 12.4 ms) for two 5216x2934 eyes on RigB. With `fakehz 72`: 72.00 fps, game speed 1.0000, frame max 14.2 ms.
+- Stereo by script (`snaps\g12_0.bmp`, `g12_1.bmp`): dy median 0, max |dy| 0; dx median -48 px (HUD convergence at 2 m shifts the zero-disparity plane to 2 m).
+- GAMESET on RigB: upscaler quality 2 mode 1, frame gen 0, ray reconstruction 0, reflection probes 0, AO 0, DOF 0, motion blur 0. The upscaler type global 0x8CAE4C0 is not the setting (its bytes change at run time); dropped from the log until found.

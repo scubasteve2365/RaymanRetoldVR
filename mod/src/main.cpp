@@ -33,6 +33,7 @@
 #include <mutex>
 #include <algorithm>
 #include <wincodec.h>
+#include <intrin.h>
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 #include <MinHook.h>
@@ -44,7 +45,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 4 dev (2026-12-04)";
+static const char* kBuild = "build 4 (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -333,13 +334,46 @@ static void QRot(const float q[4], const float v[3], float out[3]) {
 
 static std::atomic<float> g_hudDist{2.0f};  // metres: where the game's own HUD, menus and videos appear (0 = the headset's own eye views)
 static float g_fakeTan[4];  // lab: left right up down tangents for both eyes (0 = the headset's own)
+// Render size apart from the window. The engine takes its render size from GetWindowRect, called from its own code
+// at exe+0x2CA4E4D when the window gets WM_WINDOWPOSCHANGED (probe 2026-12-04, buildid 26720422; WM_SIZE,
+// GetClientRect and the WINDOWPOS size are not used). So the game's own calls see the window grown by the forced
+// client size less the real one, and the game draws each eye at the forced size while the desktop window stays small.
+using GetWindowRectFn = BOOL(WINAPI*)(HWND, LPRECT);
+static GetWindowRectFn g_origGetWindowRect;
+static std::atomic<int> g_clientW{0}, g_clientH{0};
+static std::atomic<HWND> g_gameWnd{nullptr};
+static BOOL WINAPI HookGetWindowRect(HWND h, LPRECT r) {
+  BOOL ok = g_origGetWindowRect(h, r);
+  if (ok && r && g_clientW > 0 && h == g_gameWnd.load() && g_base) {
+    uintptr_t ra = (uintptr_t)_ReturnAddress();
+    if (ra >= (uintptr_t)g_base && ra < (uintptr_t)g_base + g_imageSize) {
+      RECT cr{}; GetClientRect(h, &cr);
+      r->right += g_clientW - cr.right; r->bottom += g_clientH - cr.bottom;
+    }
+  }
+  return ok;
+}
+// w x h: the size the game draws at (0 = its window's own). Takes effect at the game's next window size change.
+static void ForceClientSize(HWND wnd, int w, int h) {
+  static bool hooked;
+  if (!hooked) {
+    hooked = true;
+    void* p = (void*)GetProcAddress(GetModuleHandleA("user32.dll"), "GetWindowRect");
+    MH_CreateHook(p, (void*)&HookGetWindowRect, (void**)&g_origGetWindowRect);
+    Log("RES GetWindowRect hook %s", MH_StatusToString(MH_EnableHook(p)));
+  }
+  g_gameWnd = wnd;
+  g_clientW = w; g_clientH = h;
+  Log("RES game draws at %dx%d (0 = its window's size)", w, h);
+}
+
 // GAMESET: the engine's graphics settings that cost the most, read from their globals (HOOK_MAP section 5).
 static void LogGameSettings() {
   if (!g_base) return;
   auto I = [](uint32_t rva) { return *(int32_t*)(g_base + rva); };
   auto B = [](uint32_t rva) { return (int)*(uint8_t*)(g_base + rva); };
-  Log("GAMESET upscaler %d (0 off 1 TAA 2 FSR 3 FSR3 4 XeSS 5 DLSS) quality %d mode %d | framegen %d | ray reconstruction %d | reflection probes %d | AO %d | DOF %d | motion blur %d | chromatic aberration %d | bloom %d | vignette %d | vsync %d",
-      I(0x8CAE4C0), I(0x8469A04), I(0x8469A08), I(0x8CAE4B8), B(0x8A81B81), I(0x8452850), B(0x848AFF9), B(0x8CA6899), B(0x8CA69C0), B(0x8455FC8), I(0x8455F90), B(0x8CA6B80), I(0x836223C));
+  Log("GAMESET upscaler quality %d mode %d (upscaler type not read: its global is not the one in the map) | framegen %d | ray reconstruction %d | reflection probes %d | AO %d | DOF %d | motion blur %d | chromatic aberration %d | bloom %d | vignette %d | vsync %d",
+      I(0x8469A04), I(0x8469A08), I(0x8CAE4B8), B(0x8A81B81), I(0x8452850), B(0x848AFF9), B(0x8CA6899), B(0x8CA69C0), B(0x8455FC8), I(0x8455F90), B(0x8CA6B80), I(0x836223C));
 }
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
@@ -561,7 +595,7 @@ static void HandleCommand(const std::string& line) {
   }
   else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
   else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
-  else if (c == "bufsize") { int w = 0, h = 0; sscanf(line.c_str(), "%*s %d %d", &w, &h); CaptureSetBufferSize(w, h); CaptureResizeNow(); Log("CMD back buffer forced to %dx%d on the next resize (0 = game's own)", w, h); }
+  else if (c == "clientsize") { int w = 0, hh = 0; sscanf(line.c_str(), "%*s %d %d", &w, &hh); ForceClientSize(GameWindow(), w, hh); ResolutionNudge(); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
