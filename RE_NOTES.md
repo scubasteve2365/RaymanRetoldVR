@@ -145,3 +145,14 @@ Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\vr1\` (`vr1_run2.log`, `v
 **Lab run** (title, intro cinematic, prologue, fakehz 72): 80 two-second windows, 53 at 72.00 fps, the rest 71.52 to 72.01; game speed 0.9938 to 1.0038, mostly 0.9999 to 1.0000; frame max about 14.1 ms with one 28.89 ms and one 18.45 ms in about 3 minutes. PresentMon wrote nothing (account not in Performance Log Users), so these are the mod's own TICK lines. Log `2026-12-04\2026-12-04_build1_lab.log`.
 
 **Saves**: pressing through the title started the prologue; `saveslot_0.save` (12-03 13:40) and `saveslot_1.save` (12-03 15:32) unchanged after the run.
+
+## Build 2, full 3D view, 2026-12-04 10:17 to 10:24 (buildid 26720422, version.dll sha256 f902de9f9f3ad144...)
+
+Steve dropped the diorama after build 1 (wants the full world, as in the Little Nightmares UEVR profiles). Full view (`camvr 1`) is the default: each eye from the game camera plus the head pose (rotation and position x World size scale, default 25% = 4 game units per metre), the headset's own off-axis frustum, projection layer posed with the exact pose and tangents each eye was drawn with. The 16:9 eye image is stretched over the headset's field of view (anisotropic pixels), which the 90 x 90 test already showed works.
+
+- Offset signs in the full view were the opposite of the signs measured in stage mode; now both use `g_offSignX/Y` (-1, -1).
+- Stereo by script: title dx median 78 px (54..131), dy median 0, mean |dy| 1.55; gameplay standing dx median 15 px (12..33), dy 0.00; walking dx 12 px (6..27), mean |dy| 0.03. dx positive everywhere (parallel cameras), larger on near foliage. Pictures `2026-12-04\b2_play_sbs.png`, snaps `b2_title_*`, `b2_play_*`, `b2_walk_*`.
+- Menu: opened with both sticks, RB to the View tab, World size 25 -> 30%, B closed; picture `2026-12-04\b2_menu.png`. On the projection layer the menu quad is the last layer, so on top. Not verified in a headset.
+- Gameplay 10:22 to 10:24: 48 two-second windows, 42 at 71.99 to 72.00, rest 71.39 to 71.91; speed 0.9977 to 1.0051; worst frames 27 to 33 ms (the known periodic spikes). Log `2026-12-04\2026-12-04_build2_lab.log`.
+- Seen: the HUD and game menus are drawn into each eye's picture, so they stretch to the edges of the headset's view. Pre-rendered cinematics (letterboxed) are flat. TAA or DLSS ghosting on foliage at the image edges in the flat window.
+- Steam clash: at 10:16 Steam showed "logged in on another computer already playing fpsVR" (Steve in VR on RigA). Clicked Cancel, game not started; launched at 10:17 after Steve said RigA was free.
