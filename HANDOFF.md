@@ -16,7 +16,8 @@ Updated 2026-12-03. Phase: **build 1 groundwork** (feasibility passed on RigB). 
 - Fixed: the game steps logic every frame (1.2x at 72) and pauses play when its window loses focus; VR now keeps the focus byte set.
 - Lab: after `stop` with VR open, run `lab.py RaymanRetoldVR steamvr_off` before launching again, or Steam says "Game already running".
 - Open: divergence risk for far scenery at Depth 1 (needs Depth and pop-out rows); periodic 20 to 29 ms frame spikes every few seconds (not traced); frame number not stamped in the eye images yet.
-- Next: VR starts by itself and stage mode is the default, then the basic mod menu (open/close, recenter, explanation area, resolution, HUD and menu placement, stage distance, size, Depth), then build 1 to RigA.
+- Groundwork E (sha256 `2d61df9e2b025d8c...`, last good build): VR starts by itself with the stage on, verified on RigB 19:52.
+- Next: the basic mod menu (port of Rift Apart VR's GDI menu panel; input blocking needs the game's pad read found) (open/close, recenter, explanation area, resolution, HUD and menu placement, stage distance, size, Depth), then build 1 to RigA.
 
 ## How to launch on RigB
 
