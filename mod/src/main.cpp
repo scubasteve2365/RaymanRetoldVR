@@ -41,7 +41,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 menu A (2026-12-04)";
+static const char* kBuild = "build 1 (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -251,6 +251,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
       Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
       XrStats();
+      { int sy = 0, fl = 0; CapturePresentInfo(&sy, &fl); Log("PRESENT game asks sync interval %d flags %#x, sent with 0", sy, fl); }
       Log("INPUT wgi reads %u raw %u (blocked %u), xinput reads %u (blocked %u), raw keys %u (blocked %u), menu %s", g_wgiCalls.load(), g_wgiRawCalls.load(), g_wgiBlocked.load(), g_padCalls.load(), g_padBlocked.load(), g_rawKeys.load(), g_rawBlocked.load(), g_menuOpen.load() ? "open" : "closed");
     }
     int mode = s.modeSeen;
@@ -463,6 +464,7 @@ static DWORD WINAPI VrStartThread(void*) {
   if (g_set.resPct < 100) Sleep(1500);  // let the game remake its buffers at the new size first
   SettingsApply();
   g_vrOn = 1;
+  CaptureForceSync0(true);
   CaptureEyes(true, SubmitEyes);
   int w = 0, h = 0, f = 0;
   for (int i = 0; i < 100 && !CaptureEyeInfo(&w, &h, &f); i++) Sleep(50);

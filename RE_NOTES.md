@@ -123,10 +123,25 @@ Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\vr1\` (`vr1_run2.log`, `v
 - Fake head back 30 cm: Rayman 1 px; far scenery moved outward from the centre.
 - Not verified: anything in a real headset (scale, comfort), DLSS in motion with the shifted eyes, culling at the edges with a big lean.
 
-**Focus loss makes the game fast and pauses play.** With the game window unfocused (SteamVR starting, or the taskbar focused on purpose) the app's focus byte app+0x64A is 0 and the game steps logic once per frame: 1.2x speed at 72 (144 steps in 144 frames, raw dt exactly 1/72), and gameplay opens the pause menu. Refocused: back to 0.833 steps per frame, speed 1.000. This was the "title screen 1.2x for a minute" seen after the first VR start. Fix in groundwork D (version.dll sha256 555bca94...): write 1 to app+0x64A every frame while VR is on (`focuskeep`, default on). Verified 19:32 to 19:35: VR started without refocusing the game, then the taskbar made foreground (checked: foreground class Shell_TrayWnd): 0.833 steps per frame, speed 1.000 in the cinematic and in gameplay, and no pause menu in gameplay after 8 s unfocused (`vr13_unfocused.png`).
+**Focus loss makes the game fast and pauses play.** With the game window unfocused (SteamVR starting, or the taskbar focused on purpose) the app's focus byte app+0x64A is 0 and the game steps logic once per frame: 1.2x speed at 72 (144 steps in 144 frames, raw dt exactly 1/72), and gameplay opens the pause menu. Refocused: back to 0.833 steps per frame, speed 1.000. This was the "title screen 1.2x for a minute" seen after the first VR start. Fix in groundwork D (version.dll sha256 555bca94...): write 1 to app+0x64A every frame while VR is on (`focuskeep`, default on). Verified 19:32 to 19:35: VR started without refocusing the game, then the taskbar made foreground (checked: foreground class Shell_TrayWnd): 0.833 steps per frame, speed 1.000 in the cinematic and in gameplay, and no pause menu in gameplay after 8 s unfocused (`vr1
+3_unfocused.png`).
 
 **Relaunch after a stop needs SteamVR closed.** After `lab.py stop` with a VR session open, Steam reported "Game already running" on every Play (seen in the SteamVR dashboard), four tries. `lab.py steamvr_off` then launch worked first time.
 
-**Stage mode while walking** (groundwork D, gameplay, Depth 1): 72 fps, speed 1.000 while Rayman ran right for 4 s. Rayman and the mushroom next to him sit on the stage, the far ruins behind it at about -45 px (`vr13_walk_anaglyph.png`). At 1920 px over a 1.85 m stage, 65 px is one eye gap: anything past that would make the eyes diverge. This scene stays under it (10th percentile -48 px), but far sky or long views may not. Needs the Depth and a pop-out or far clamp in the menu (Ori VR has Pop-out for the same reason). Not measured in other levels.
+**Stage mode while walking** (groundwork D, gameplay, Depth 1): 72 fps, speed 1.000 while Rayman ran right for 4 s. Rayman and the mushroom next to him sit on the stage, the far ruins behind it at about -45 px (`vr1
+3_walk_anaglyph.png`). At 1920 px over a 1.85 m stage, 65 px is one eye gap: anything past that would make the eyes diverge. This scene stays under it (10th percentile -48 px), but far sky or long views may not. Needs the Depth and a pop-out or far clamp in the menu (Ori VR has Pop-out for the same reason). Not measured in other levels.
 
 **Groundwork E (version.dll sha256 2d61df9e2b025d8c..., 19:52):** VR started by itself 10 s after load ("VR starting by itself", session started 5 s later at the title, head origin and stage placed at start), stage mode on by default, no lab command needed. With `fakehz 72` at the title: 72.00 fps, 0.833 steps per frame, speed 1.000, 144 of 144 frames submitted. Log: `vr1\groundworkE_run.log`. The launch needed the usual one retry.
+
+
+## Build 1, 2026-12-04 (buildid 26720422, version.dll sha256 fbac44773fda4743...)
+
+**Pad input goes through Windows.Gaming.Input**, not XInput: the XInput1_4 copy in the game folder is hooked but never called. Blocking works by hooking IGamepad::GetCurrentReading (vtable slot 8) and IRawGameController::GetCurrentReading (slot 13) and returning a zeroed reading while the menu is open; keyboard through GetRawInputData. Verified: A presses with the menu open did nothing in the game, B closing the menu did not leak into the game, input came back after closing. Hooks installed by retry every second until the game has made its gamepad objects.
+
+**Menu**: GDI picture 1100x700 on its own R8G8B8A8_SRGB quad swapchain, last layer so on top, uploaded only when it changes. Pictures `2026-12-04\m_b_pair.png`, `m_b_pair2.png`. RigB's Headset Window shows no quads, so the quad itself is not seen here.
+
+**Present**: the game calls Present with sync interval 0 and flags 0 (logged every 2 s). The mod forces 0 while VR is on, so a later game setting cannot tie the frame rate to the monitor.
+
+**Lab run** (title, intro cinematic, prologue, fakehz 72): 80 two-second windows, 53 at 72.00 fps, the rest 71.52 to 72.01; game speed 0.9938 to 1.0038, mostly 0.9999 to 1.0000; frame max about 14.1 ms with one 28.89 ms and one 18.45 ms in about 3 minutes. PresentMon wrote nothing (account not in Performance Log Users), so these are the mod's own TICK lines. Log `2026-12-046-12-04_build1_lab.log`.
+
+**Saves**: pressing through the title started the prologue; `saveslot_0.save` (12-03 13:40) and `saveslot_1.save` (12-03 15:32) unchanged after the run.

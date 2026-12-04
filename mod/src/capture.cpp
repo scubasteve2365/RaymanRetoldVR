@@ -282,13 +282,21 @@ static void OnPresent(IDXGISwapChain* chain) {
   if (std::wstring* p = g_snapPath.exchange(nullptr)) { Snap(chain, *p); delete p; }
 }
 
+static std::atomic<int> g_lastSync{-1}, g_lastFlags{0};
+static std::atomic<bool> g_forceSync0{false};
+void CaptureForceSync0(bool on) { g_forceSync0 = on; }
+void CapturePresentInfo(int* sync, int* flags) { *sync = g_lastSync; *flags = g_lastFlags; }
 static HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* s, UINT a, UINT b) {
+  g_lastSync = (int)a; g_lastFlags = (int)b;
+  if (g_forceSync0 && t_depth == 0) a = 0;  // VR: the game's own limit sets the pace, never the monitor's vsync
   if (t_depth++ == 0) OnPresent(s);
   HRESULT r = g_origPresent(s, a, b);
   --t_depth;
   return r;
 }
 static HRESULT STDMETHODCALLTYPE HookPresent1(IDXGISwapChain1* s, UINT a, UINT b, const DXGI_PRESENT_PARAMETERS* p) {
+  g_lastSync = (int)a; g_lastFlags = (int)b;
+  if (g_forceSync0 && t_depth == 0) a = 0;
   if (t_depth++ == 0) OnPresent(s);
   HRESULT r = g_origPresent1(s, a, b, p);
   --t_depth;

@@ -18,3 +18,7 @@ bool CaptureEyeInfo(int* w, int* h, int* fmt);
 void CaptureEyeStats(unsigned long long* pairs, unsigned long long* missing);
 void* CaptureGameDevice();
 void* CaptureGameQueue();
+
+// VR: present with sync interval 0 so the monitor's refresh never paces the game; the game's sync interval and flags as asked.
+void CaptureForceSync0(bool on);
+void CapturePresentInfo(int* sync, int* flags);
