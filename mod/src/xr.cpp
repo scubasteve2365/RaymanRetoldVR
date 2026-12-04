@@ -60,6 +60,7 @@ static ID3D12Device* g_dev;
 static ID3D12CommandQueue* g_queue;
 static std::atomic<bool> g_running{false};
 static std::atomic<int64_t> g_periodNs{0};
+static std::atomic<int64_t> g_minPeriodNs{0};  // shortest frame period seen: the headset's own rate (SteamVR doubles or triples the period when frames are late)
 static char g_runtimeName[128];
 
 // Frame hand-over between the worker (wait + begin) and the Present thread (end).
@@ -188,6 +189,7 @@ static DWORD WINAPI Worker(void*) {
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     if (XR_FAILED(p_xrWaitFrame(g_sess, &wi, &fs))) { Sleep(5); continue; }
     g_periodNs = fs.predictedDisplayPeriod;
+    if (fs.predictedDisplayPeriod > 0) { int64_t mp = g_minPeriodNs.load(); if (!mp || fs.predictedDisplayPeriod < mp) { g_minPeriodNs = fs.predictedDisplayPeriod; Log("XR headset rate %.2f Hz (frame period %.3f ms)", 1e9 / (double)fs.predictedDisplayPeriod, fs.predictedDisplayPeriod / 1e6); } }
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
     XrResult r = p_xrBeginFrame(g_sess, &bi);
     if (XR_FAILED(r)) { Log("XR xrBeginFrame %d", (int)r); continue; }
@@ -266,7 +268,17 @@ bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiForma
 }
 
 bool XrRunning() { return g_running.load(); }
-double XrDisplayHz() { int64_t p = g_periodNs.load(); return p > 0 ? 1e9 / (double)p : 0; }
+// The rate the game is limited to. Never the throttled period: following it fed back (late frames -> SteamVR halves
+// the period -> the game limited lower -> 24 fps on RigA, build 2). A rate under 60 seen from the start is a throttled
+// one (SteamVR divides by whole numbers), so it is multiplied back up.
+double XrDisplayHz() {
+  int64_t p = g_minPeriodNs.load();
+  if (p <= 0) return 0;
+  double hz = 1e9 / (double)p;
+  if (hz < 59.0) hz *= ceil(59.0 / hz);
+  return hz;
+}
+double XrFramePeriodHz() { int64_t p = g_periodNs.load(); return p > 0 ? 1e9 / (double)p : 0; }
 void XrSetScreen(float distance, float width) {
   g_screenDist = distance; g_screenWidth = width;
   if (!g_placed) { g_recenter = true; return; }
@@ -496,7 +508,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
 void XrStats() {
   static uint64_t lb, ls, ln;
   uint64_t b = g_begun, s = g_submitted, n = g_noFrame;
-  Log("XRSTAT running %d display %.2f Hz | frames begun %llu submitted %llu ended empty %llu (since last)", (int)g_running.load(), XrDisplayHz(),
+  Log("XRSTAT running %d display %.2f Hz (now %.2f) | frames begun %llu submitted %llu ended empty %llu (since last)", (int)g_running.load(), XrDisplayHz(), XrFramePeriodHz(),
       b - lb, s - ls, n - ln);
   lb = b; ls = s; ln = n;
 }

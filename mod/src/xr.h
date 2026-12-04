@@ -10,6 +10,7 @@ bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiForma
 bool XrRunning();
 // Display rate of the headset, from the runtime's frame period (0 until known).
 double XrDisplayHz();
+double XrFramePeriodHz();  // the runtime's frame period now (throttled when frames are late)
 // Present thread: both eye images are final (state COPY_SOURCE). Copies them to the swapchains and ends the frame.
 void XrSubmit(void* leftEye, void* rightEye);
 // Screen placement for the stereo screen used in groundwork: distance and width in metres.

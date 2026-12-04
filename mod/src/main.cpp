@@ -32,6 +32,9 @@
 #include <atomic>
 #include <mutex>
 #include <algorithm>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
 #include <MinHook.h>
 #include "capture.h"
 #include "xr.h"
@@ -41,7 +44,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 2 full 3D (2026-12-04)";
+static const char* kBuild = "build 3 (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -328,9 +331,20 @@ static void QRot(const float q[4], const float v[3], float out[3]) {
   out[2] = v[2] + w * tz + (x * ty - y * tx);
 }
 
+static float g_fakeTan[4];  // lab: left right up down tangents for both eyes (0 = the headset's own)
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
   if (!g_headValid) return;
+  if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) for (int i = 0; i < 4; i++) g_headTan[e][i] = g_fakeTan[i];
+  static bool told;
+  if (!told) {
+    told = true;
+    for (int e = 0; e < 2; e++)
+      Log("CAM headset eye %d tangents left %.3f right %.3f up %.3f down %.3f (%.1f x %.1f deg) orientation %.3f %.3f %.3f %.3f position %.3f %.3f %.3f", e,
+          g_headTan[e][0], g_headTan[e][1], g_headTan[e][2], g_headTan[e][3],
+          (atanf(g_headTan[e][0]) + atanf(g_headTan[e][1])) * 57.2958f, (atanf(g_headTan[e][2]) + atanf(g_headTan[e][3])) * 57.2958f,
+          g_headPose[e][0], g_headPose[e][1], g_headPose[e][2], g_headPose[e][3], g_headPose[e][4], g_headPose[e][5], g_headPose[e][6]);
+  }
   static int seenRecenter = -1;
   int rc = XrRecenterCount();
   if (rc != seenRecenter) { seenRecenter = rc; g_recenterHead = 1; }
@@ -461,8 +475,7 @@ static DWORD WINAPI VrStartThread(void*) {
   if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
   std::wstring dir(g_gameDir.begin(), g_gameDir.end());
   if (!XrInit(dir.c_str())) { Log("VR OpenXR not available, flat game continues"); return 0; }
-  ResolutionApplyAtStart();
-  if (g_set.resPct < 100) Sleep(1500);  // let the game remake its buffers at the new size first
+  if (ResolutionApplyAtStart()) Sleep(1500);  // let the game remake its buffers at the new size first
   SettingsApply();
   XrSetProjection(g_camOverride == 1);
   g_vrOn = 1;
@@ -518,6 +531,8 @@ static void HandleCommand(const std::string& line) {
   }
   else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
   else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
+  else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
+  else if (c == "snapshot") { SnapshotStart(); }
   else if (c == "scale") { g_worldScale = (float)atof(arg); Log("CMD world scale %.3f game units per metre", (float)g_worldScale); }
   else if (c == "backsign") { g_backSign = atoi(arg) < 0 ? -1 : 1; Log("CMD camera row 2 sign %d", (int)g_backSign); }
   else if (c == "fovh") { g_fovHorizontal = atoi(arg); Log("CMD record fov horizontal %d", (int)g_fovHorizontal); }

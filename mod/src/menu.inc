@@ -13,7 +13,7 @@ struct Settings {
   float stageWidth = 1.85f;  // m
   float depth = 1.0f;        // x eye offsets
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
-  int resPct = 100;          // percent of the largest 16:9 game window that fits the desktop; next launch
+  int resPct = 2;            // eye size: index into kEyeSizes (the game draws each eye at its window's size); next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
 };
 static Settings g_set;
@@ -29,16 +29,16 @@ static void SettingsLoad() {
   g_set.stageWidth = IniF("StageWidth", d.stageWidth);
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
-  g_set.resPct = (int)IniF("Resolution", (float)d.resPct);
+  g_set.resPct = std::max(0, std::min(5, (int)IniF("EyeSize", (float)d.resPct)));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
   g_set.menuDrop = IniF("MenuDrop", d.menuDrop);
-  Log("SETTINGS stage %.2f m wide at %.2f m, depth %.2f, resolution %d%%, menu %.2f m wide at %.2f m, %.2f m down (%s)",
+  Log("SETTINGS stage %.2f m wide at %.2f m, depth %.2f, eye size %d, menu %.2f m wide at %.2f m, %.2f m down (%s)",
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
   IniW("StageDistance", g_set.stageDist); IniW("StageWidth", g_set.stageWidth); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
-  IniW("Resolution", (float)g_set.resPct);
+  IniW("EyeSize", (float)g_set.resPct);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
 static void SettingsApply() {
@@ -48,42 +48,102 @@ static void SettingsApply() {
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
 }
 
-// Resolution: the game draws each eye at its window's size, 16:9 inside it. 100% = the largest 16:9 client the
-// desktop holds. A window change while VR runs would change the eye size under the open swapchains, so it is
-// applied at the next launch, before VR starts.
+// Eye size: the game draws each eye at its window's client size, so the window is set to the chosen size at start,
+// whatever the desktop is (Steve, 2026-12-04: never tied to the desktop resolution; a 1920x1080 window by default).
+// A borderless or full-screen game window is made a normal window first. A change while VR runs would change the
+// eye size under the open swapchains, so it applies at the next launch.
+static const int kEyeSizes[6][2] = {{1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}};
 static HWND GameWindow() {
   struct F { DWORD pid; HWND h; } f{GetCurrentProcessId(), nullptr};
   EnumWindows([](HWND h, LPARAM l) -> BOOL { auto* f = (F*)l; DWORD p = 0; GetWindowThreadProcessId(h, &p);
     if (p == f->pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { f->h = h; return FALSE; } return TRUE; }, (LPARAM)&f);
   return f.h;
 }
-static void ResolutionSize(int pct, int* w, int* h) {
+static void ResolutionSize(int idx, int* w, int* h) { idx = std::max(0, std::min(5, idx)); *w = kEyeSizes[idx][0]; *h = kEyeSizes[idx][1]; }
+// True when the window was changed.
+static bool ResolutionApplyAtStart() {
   HWND wnd = GameWindow();
-  HMONITOR mon = MonitorFromWindow(wnd ? wnd : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
-  MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi);
-  int mw = mi.rcMonitor.right - mi.rcMonitor.left, mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
-  int fw = mw, fh = mw * 9 / 16;
-  if (fh > mh) { fh = mh; fw = mh * 16 / 9; }
-  *w = fw * pct / 100; *h = fh * pct / 100;
-}
-static void ResolutionApplyAtStart() {
-  if (g_set.resPct >= 100) return;  // 100%: the game's own window, as the player set it
-  HWND wnd = GameWindow();
-  if (!wnd) { Log("RES no game window yet"); return; }
+  if (!wnd) { Log("RES no game window yet"); return false; }
   int w, h; ResolutionSize(g_set.resPct, &w, &h);
-  RECT r{0, 0, w, h}; AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(wnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(wnd, GWL_EXSTYLE));
-  SetWindowPos(wnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+  RECT c0; GetClientRect(wnd, &c0);
+  LONG_PTR st = GetWindowLongPtrW(wnd, GWL_STYLE);
+  Log("RES game window client %ldx%ld style %#llx, eye size wanted %dx%d", c0.right, c0.bottom, (unsigned long long)st, w, h);
+  if (c0.right == w && c0.bottom == h) return false;
+  if ((st & WS_POPUP) || !(st & WS_CAPTION)) {
+    st = (st & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW;
+    SetWindowLongPtrW(wnd, GWL_STYLE, st);
+    Log("RES borderless or full-screen window made a normal window");
+  }
+  RECT r{0, 0, w, h}; AdjustWindowRectEx(&r, (DWORD)st, FALSE, (DWORD)GetWindowLongPtrW(wnd, GWL_EXSTYLE));
+  SetWindowPos(wnd, HWND_NOTOPMOST, 40, 40, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
   RECT c; GetClientRect(wnd, &c);
-  Log("RES %d%%: window asked %dx%d, client now %ldx%ld", g_set.resPct, w, h, c.right, c.bottom);
+  Log("RES window asked %dx%d, client now %ldx%ld", w, h, c.right, c.bottom);
+  return true;
 }
+
+// Snapshot: both eyes as the game drew them, as JPEGs in the game folder's vrlab_snaps (the lab fetches them from
+// RigA with riga_snaps). Taken two seconds after the button so the menu is closed.
+static std::atomic<int> g_snapNumber{0};
+static bool BmpToJpeg(const std::wstring& bmp, const std::wstring& jpg) {
+  IWICImagingFactory* f = nullptr;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f)))) return false;
+  bool ok = false;
+  IWICBitmapDecoder* dec = nullptr; IWICBitmapFrameDecode* frame = nullptr; IWICStream* stream = nullptr;
+  IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* out = nullptr; IPropertyBag2* props = nullptr;
+  if (SUCCEEDED(f->CreateDecoderFromFilename(bmp.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) && SUCCEEDED(dec->GetFrame(0, &frame)) &&
+      SUCCEEDED(f->CreateStream(&stream)) && SUCCEEDED(stream->InitializeFromFilename(jpg.c_str(), GENERIC_WRITE)) &&
+      SUCCEEDED(f->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &enc)) && SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+      SUCCEEDED(enc->CreateNewFrame(&out, &props)) && SUCCEEDED(out->Initialize(props))) {
+    UINT w = 0, h = 0; frame->GetSize(&w, &h);
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+    out->SetSize(w, h); out->SetPixelFormat(&fmt);
+    IWICFormatConverter* conv = nullptr;
+    if (SUCCEEDED(f->CreateFormatConverter(&conv)) && SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+      ok = SUCCEEDED(out->WriteSource(conv, nullptr)) && SUCCEEDED(out->Commit()) && SUCCEEDED(enc->Commit());
+    if (conv) conv->Release();
+  }
+  for (IUnknown* p : std::initializer_list<IUnknown*>{props, out, enc, stream, frame, dec, f}) if (p) p->Release();
+  return ok;
+}
+static DWORD WINAPI SnapshotThread(void*) {
+  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  Sleep(2000);
+  int n = g_snapNumber.fetch_add(1) + 1;
+  std::wstring dir = std::wstring(g_gameDir.begin(), g_gameDir.end()) + L"\\vrlab_snaps\\";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  SYSTEMTIME t; GetLocalTime(&t);
+  wchar_t stamp[32]; swprintf_s(stamp, L"%02d%02d%02d_%d", t.wHour, t.wMinute, t.wSecond, n);
+  std::wstring base = dir + stamp;
+  int w = 0, h = 0, fr = 0; CaptureEyeInfo(&w, &h, &fr);
+  Log("SNAP %d: eyes %dx%d, world size %.0f%%, headset rate %.2f Hz, frame period now %.2f Hz, tangents L %.3f %.3f %.3f %.3f R %.3f %.3f %.3f %.3f", n, w, h,
+      g_set.worldSize, XrDisplayHz(), XrFramePeriodHz(), g_headTan[0][0], g_headTan[0][1], g_headTan[0][2], g_headTan[0][3],
+      g_headTan[1][0], g_headTan[1][1], g_headTan[1][2], g_headTan[1][3]);
+  CaptureGrabEyes(base.c_str());
+  const wchar_t* side[2] = {L"_left", L"_right"};
+  for (int e = 0; e < 2; e++) {
+    std::wstring bmp = base + L"_" + std::to_wstring(e) + L".bmp";
+    for (int k = 0; k < 100 && GetFileAttributesW(bmp.c_str()) == INVALID_FILE_ATTRIBUTES; k++) Sleep(100);
+    Sleep(400);
+    std::wstring name = std::wstring(stamp) + side[e] + L".jpg";
+    if (BmpToJpeg(bmp, dir + name)) {
+      DeleteFileW(bmp.c_str());
+      FILE* idx = nullptr;
+      if (_wfopen_s(&idx, (dir + L"index.txt").c_str(), L"a") == 0 && idx) { fwprintf(idx, L"%ls\n", name.c_str()); fclose(idx); }
+      Log("SNAP %d saved vrlab_snaps\\%ls", n, name.c_str());
+    } else Log("SNAP %d eye %d not saved", n, e);
+  }
+  CoUninitialize();
+  return 0;
+}
+static void SnapshotStart() { CreateThread(nullptr, 0, SnapshotThread, nullptr, 0, nullptr); }
 
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
-    {"General", {{"Recenter", kButton, rRecenter}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
+    {"General", {{"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Eye resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
     {"View", {{"World size", kValue, rWorldSize}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
@@ -96,7 +156,7 @@ static std::string RowValue(int id) {
   char b[160] = "";
   int w, h;
   switch (id) {
-    case rResolution: ResolutionSize(g_set.resPct, &w, &h); snprintf(b, sizeof b, "%d%%  (%dx%d)", g_set.resPct, w, h); break;
+    case rResolution: ResolutionSize(g_set.resPct, &w, &h); snprintf(b, sizeof b, "%dx%d", w, h); break;
     case rStageDist: snprintf(b, sizeof b, "%.2f m", g_set.stageDist); break;
     case rStageWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.stageWidth); break;
     case rDepth: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.depth * 100)); break;
@@ -115,11 +175,12 @@ static std::string RowHelp(int id) {
     case rWorldSize: return "How big the game world looks around you. Smaller makes it a model you look into with strong 3D, bigger makes it closer to life size with less depth. Your head moves the view by the same amount.";
     case rResolution: {
       int nw, nh; ResolutionSize(g_set.resPct, &nw, &nh);
-      snprintf(b, sizeof b, "How many pixels the game draws for each eye. Lower is faster and softer. Running now: %dx%d per eye. Next launch: %s. Changes apply when the game starts again.",
-               cw, ch, g_set.resPct >= 100 ? "the game's own window size" : (std::to_string(nw) + "x" + std::to_string(nh)).c_str());
+      snprintf(b, sizeof b, "How many pixels the game draws for each eye. The game window on the desktop is set to this size when the game starts. Higher is sharper and slower. Running now: %dx%d. Next launch: %dx%d. Changes apply when the game starts again.",
+               cw, ch, nw, nh);
       return b;
     }
-    case rReset: return "Puts every setting in this menu back to its default: world size 25%, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rSnapshot: return "Saves what each eye sees two seconds after you press A (the menu closes first), so you can show me a problem. The pictures go to the vrlab_snaps folder in the game folder.";
+    case rReset: return "Puts every setting in this menu back to its default: world size 25%, eye resolution 1920x1080, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the stage (the game's picture) is from you. Rayman's path stays on the stage; the world behind and in front of it keeps its depth.";
     case rStageWidth: return "How wide the stage is. Bigger fills more of your view, smaller looks more like a model on a table.";
@@ -248,9 +309,10 @@ static bool MenuChange(int dir, bool select) {
     if (id == rRecenter) { XrRecenter(); Log("MENU recenter"); }
     else if (id == rReset) { g_set = Settings(); Log("MENU reset to defaults"); }
     else if (id == rClose) return true;
+    else if (id == rSnapshot) { SnapshotStart(); Log("MENU snapshot in 2 s"); return true; }
   } else if (dir != 0) {
     switch (id) {
-      case rResolution: g_set.resPct = std::max(50, std::min(100, g_set.resPct + dir * 10)); break;
+      case rResolution: g_set.resPct = std::max(0, std::min(5, g_set.resPct + dir)); break;
       case rStageDist: step(g_set.stageDist, 0.05f, 0.4f, 3.0f); break;
       case rStageWidth: step(g_set.stageWidth, 0.05f, 0.6f, 4.0f); break;
       case rDepth: step(g_set.depth, 0.1f, 0.0f, 3.0f); break;
