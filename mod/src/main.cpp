@@ -39,7 +39,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 groundwork C stage (2026-12-03)";
+static const char* kBuild = "build 1 groundwork D focus (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -130,6 +130,7 @@ static uint8_t** g_fwSingleton; // UbiArt framework singleton pointer (static RV
 static std::atomic<int> g_fpsOverrideOn{0};
 static std::atomic<float> g_fpsOverride{-1.f};
 static std::atomic<int> g_focusSleepOff{1};
+static std::atomic<int> g_focusKeep{1};  // VR: keep the app's focus byte (app+0x64A) at 1 while VR is on. Unfocused, the game steps logic once per frame (1.2x at 72) and pauses play (measured 2026-12-03).
 static std::atomic<int> g_stereoWrite{-1};
 static std::atomic<int> g_eyeWriteOn{0};  static std::atomic<float> g_eyeWrite{0};
 static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0};
@@ -203,6 +204,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
   if (g_vrOn && g_camOverride) HeadForFrame();
   if (g_focusSleepOff && app) app[0x64B] = 0;
+  if (g_focusKeep && g_vrOn && app) app[0x64A] = 1;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
   if (g_scrWriteOn && g_screenSize) *g_screenSize = g_scrWrite;
@@ -459,7 +461,8 @@ static void HandleCommand(const std::string& line) {
   if (c == "fps") {
     if (a == "off") { g_fpsOverrideOn = 0; Log("CMD fps override off"); }
     else { float v = (float)atof(arg); if (v <= 0) v = -1.f; g_fpsOverride = v; g_fpsOverrideOn = 1; Log("CMD fps limit globals -> %.2f every frame", v); }
-  } else if (c == "focussleep") { g_focusSleepOff = atoi(arg) == 0; Log("CMD focus sleep flag cleared every frame: %d", (int)g_focusSleepOff); }
+  } else if (c == "focuskeep") { g_focusKeep = atoi(arg); Log("CMD keep focus byte while VR is on: %d", (int)g_focusKeep); }
+  else if (c == "focussleep") { g_focusSleepOff = atoi(arg) == 0; Log("CMD focus sleep flag cleared every frame: %d", (int)g_focusSleepOff); }
   else if (c == "stereo") { g_stereoWrite = atoi(arg); Log("CMD Stereo3D global -> %d every frame", atoi(arg)); }
   else if (c == "eyedist") { g_eyeWrite = (float)atof(arg); g_eyeWriteOn = 1; Log("CMD eye distance -> %.4f every frame", (float)atof(arg)); }
   else if (c == "screensize") { g_scrWrite = (float)atof(arg); g_scrWriteOn = 1; Log("CMD screen size -> %.4f every frame", (float)atof(arg)); }
