@@ -103,3 +103,28 @@ Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\probe2\` (PNG copies of t
 **Cost (RTX 4090, 1920x1061 per eye, DLSS Balanced, limit 1000):** mono 415 fps, mode 4 two full eyes 265 fps, side-by-side 276 fps. With the limit at 72: 72.00 fps, game speed 1.000 in mode 4.
 
 **Not verified yet:** that a frame number written by the mod matches in both eyes (they are copied between the same two Presents, which is the same frame, but no stamp); that the eye camera can take headset poses and projection (EYE_SETUP_BODY is the place); DLSS history per eye (it ran with two eyes and looked clean in a still scene, motion not checked).
+
+## First VR runs, 2026-12-03 18:52 to 19:30 (buildid 26720422, builds "groundwork A/B/C", RigB null headset via SteamVR 2.19.6, fakehz 72)
+
+Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\vr1\` (`vr1_run2.log`, `vr1_g0_sbs.png`, `vr1_g1_sbs.png`, `s_d1_anaglyph.png`, `s_d1_rayman.png`), eye BMPs in `C:\VRLab\evidence\RaymanRetoldVR\snaps\` (`vr1_g*`, `s_d0*`, `s_d1*`, `s_fy*`, `s_fz*`).
+
+**OpenXR on the game's queue works.** Runtime SteamVR/OpenXR 2.19.6, null headset, recommended 4200x3652. Session focused, two swapchains 1920x1061 R8G8B8A8_SRGB. In gameplay with the limit at 72: 72.00 fps, 1 logic step per 1.2 frames, game speed 1.000, every frame produced both eyes (35000+ pairs, 1 frame without both), 144 of 144 frames submitted per 2 s against the null driver's 144 Hz. Periodic frame max 20 to 29 ms about every 2 to 4 s (not traced).
+
+**Eye camera records, gameplay (engine stereo mode 4).** Eye 0 = centre, eye 1 = left (position minus row 0 x eye distance / 2), eye 2 = right; eyes 1 and 2 use the back buffer aspect (1.8096 at 1920x1061), eye 0 uses 1.7778. Projection offset x is -0.0271 for eye 1, +0.0271 for eye 2 (eye distance / screen size / 2). Copy 0 of each frame is eye 1 (left): with parallel cameras, left x minus right x is +3 to +9 px everywhere, as it must be.
+
+**Field of view is horizontal, in radians (1.2695 in this scene).** Checked by rendering a 90 x 90 degree view into the 16:9 target: objects shrank 0.68 across (expected 0.74 if horizontal, 1.31 bigger if vertical) and 0.41 down (expected 0.41 if horizontal). Row 2 of the camera matrix points forward (camera at z -13.04 looking at the z 0 play plane, row 2 z +0.99).
+
+**The game keeps a 16:9 picture.** A 1000x1000 window request gave a 1395x1000 client with a 16:9 picture letterboxed by a patterned border. So eye images cannot take the headset's aspect: a full headset view per eye is not possible through the game's own view. The window size was kept by the game for the next start (restored to 1920x1061 with `winsize`).
+
+**Stage mode (Ori VR's diorama, `camvr 2`).** The window onto the game is the slice of the game's frustum at the play plane (distance d where the view meets world z 0, 13.17 here), shown in the room as the stage quad (default 1.85 m wide at 1.0 m, Ori VR's). Each eye: game camera plus its head offset x (stage slice width / stage width) x Depth, same rotation, off-axis frustum to the slice's corners. Aspect stays the game's, so 16:9 is kept.
+- Zero-difference control (Depth 0): both eyes identical, dx 0 and dy 0 on all 57 tiles.
+- Depth 1, null headset IPD: median dx 0, Rayman on the plane within -6..+9 px, near leaves +27..+48 (in front), far scenery -12..-22 (behind). Right way round.
+- Fake head up 3 cm: Rayman moved 1 px, far ruins moved up 19 to 20 px, near leaves moved down. Window behaviour, right way round. The flipped vertical convention moved everything 40+ px, so the current signs are right.
+- Fake head back 30 cm: Rayman 1 px; far scenery moved outward from the centre.
+- Not verified: anything in a real headset (scale, comfort), DLSS in motion with the shifted eyes, culling at the edges with a big lean.
+
+**Focus loss makes the game fast and pauses play.** With the game window unfocused (SteamVR starting, or the taskbar focused on purpose) the app's focus byte app+0x64A is 0 and the game steps logic once per frame: 1.2x speed at 72 (144 steps in 144 frames, raw dt exactly 1/72), and gameplay opens the pause menu. Refocused: back to 0.833 steps per frame, speed 1.000. This was the "title screen 1.2x for a minute" seen after the first VR start. Fix in groundwork D (version.dll sha256 555bca94...): write 1 to app+0x64A every frame while VR is on (`focuskeep`, default on). Verified 19:32 to 19:35: VR started without refocusing the game, then the taskbar made foreground (checked: foreground class Shell_TrayWnd): 0.833 steps per frame, speed 1.000 in the cinematic and in gameplay, and no pause menu in gameplay after 8 s unfocused (`vr13_unfocused.png`).
+
+**Relaunch after a stop needs SteamVR closed.** After `lab.py stop` with a VR session open, Steam reported "Game already running" on every Play (seen in the SteamVR dashboard), four tries. `lab.py steamvr_off` then launch worked first time.
+
+**Stage mode while walking** (groundwork D, gameplay, Depth 1): 72 fps, speed 1.000 while Rayman ran right for 4 s. Rayman and the mushroom next to him sit on the stage, the far ruins behind it at about -45 px (`vr13_walk_anaglyph.png`). At 1920 px over a 1.85 m stage, 65 px is one eye gap: anything past that would make the eyes diverge. This scene stays under it (10th percentile -48 px), but far sky or long views may not. Needs the Depth and a pop-out or far clamp in the menu (Ori VR has Pop-out for the same reason). Not measured in other levels.
