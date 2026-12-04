@@ -142,6 +142,6 @@ Evidence: `C:\VRLab\evidence\RaymanRetoldVR\2026-12-03\vr1\` (`vr1_run2.log`, `v
 
 **Present**: the game calls Present with sync interval 0 and flags 0 (logged every 2 s). The mod forces 0 while VR is on, so a later game setting cannot tie the frame rate to the monitor.
 
-**Lab run** (title, intro cinematic, prologue, fakehz 72): 80 two-second windows, 53 at 72.00 fps, the rest 71.52 to 72.01; game speed 0.9938 to 1.0038, mostly 0.9999 to 1.0000; frame max about 14.1 ms with one 28.89 ms and one 18.45 ms in about 3 minutes. PresentMon wrote nothing (account not in Performance Log Users), so these are the mod's own TICK lines. Log `2026-12-046-12-04_build1_lab.log`.
+**Lab run** (title, intro cinematic, prologue, fakehz 72): 80 two-second windows, 53 at 72.00 fps, the rest 71.52 to 72.01; game speed 0.9938 to 1.0038, mostly 0.9999 to 1.0000; frame max about 14.1 ms with one 28.89 ms and one 18.45 ms in about 3 minutes. PresentMon wrote nothing (account not in Performance Log Users), so these are the mod's own TICK lines. Log `2026-12-04\2026-12-04_build1_lab.log`.
 
 **Saves**: pressing through the title started the prologue; `saveslot_0.save` (12-03 13:40) and `saveslot_1.save` (12-03 15:32) unchanged after the run.
