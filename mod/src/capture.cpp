@@ -151,6 +151,64 @@ static void STDMETHODCALLTYPE HookCopyResource(ID3D12GraphicsCommandList* l, ID3
   AfterCopy(l, src, dst, "resource");
 }
 
+// ---- render target trace (probe for build 5: where the game draws its HUD and menus) ----
+// "rtlog N": for N frames, every command list's sequence of render targets (size, format) with the draws into each.
+#include <unordered_map>
+using CreateRtvFn = void(STDMETHODCALLTYPE*)(ID3D12Device*, ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE);
+static CreateRtvFn g_origCreateRtv;
+using OMSetFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_CPU_DESCRIPTOR_HANDLE*, BOOL, const D3D12_CPU_DESCRIPTOR_HANDLE*);
+static OMSetFn g_origOMSet;
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT);
+using DrawIdxFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, INT, UINT);
+static DrawFn g_origDraw; static DrawIdxFn g_origDrawIdx;
+static std::mutex g_rtvLock;
+static std::unordered_map<SIZE_T, ID3D12Resource*> g_rtvMap;
+static std::atomic<int> g_rtFrames{0};
+struct RtSeg { ID3D12Resource* res; UINT n; int draws; };
+static std::unordered_map<ID3D12GraphicsCommandList*, std::vector<RtSeg>> g_rtSeq;
+static std::vector<ID3D12GraphicsCommandList*> g_rtOrder;
+static void STDMETHODCALLTYPE HookCreateRtv(ID3D12Device* d, ID3D12Resource* r, const D3D12_RENDER_TARGET_VIEW_DESC* v, D3D12_CPU_DESCRIPTOR_HANDLE h) {
+  g_origCreateRtv(d, r, v, h);
+  std::lock_guard<std::mutex> l(g_rtvLock); g_rtvMap[h.ptr] = r;
+}
+static void STDMETHODCALLTYPE HookOMSet(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, BOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* ds) {
+  g_origOMSet(cl, n, rt, single, ds);
+  if (g_rtFrames.load() <= 0) return;
+  ID3D12Resource* r = nullptr;
+  std::lock_guard<std::mutex> l(g_rtvLock);
+  if (n && rt) { auto it = g_rtvMap.find(rt[0].ptr); if (it != g_rtvMap.end()) r = it->second; }
+  auto& v = g_rtSeq[cl];
+  if (v.empty()) g_rtOrder.push_back(cl);
+  if (!v.empty() && v.back().res == r && v.back().n == n) return;
+  v.push_back({r, n, 0});
+}
+static void RtDraw(ID3D12GraphicsCommandList* cl) {
+  if (g_rtFrames.load() <= 0) return;
+  std::lock_guard<std::mutex> l(g_rtvLock);
+  auto it = g_rtSeq.find(cl);
+  if (it != g_rtSeq.end() && !it->second.empty()) it->second.back().draws++;
+}
+static void STDMETHODCALLTYPE HookDraw(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c2, UINT d) { g_origDraw(cl, a, b, c2, d); RtDraw(cl); }
+static void STDMETHODCALLTYPE HookDrawIdx(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c2, INT d, UINT e) { g_origDrawIdx(cl, a, b, c2, d, e); RtDraw(cl); }
+static void RtFrameEnd() {
+  if (g_rtFrames.load() <= 0) return;
+  std::lock_guard<std::mutex> l(g_rtvLock);
+  Log("RT frame, %zu command lists with render targets, %zu views known", g_rtOrder.size(), g_rtvMap.size());
+  for (auto* cl : g_rtOrder) {
+    std::string s; char b[160];
+    for (auto& sg : g_rtSeq[cl]) {
+      if (!sg.draws) continue;
+      if (sg.res) { D3D12_RESOURCE_DESC d = sg.res->GetDesc(); snprintf(b, sizeof b, " [%p %llux%u f%d x%u: %d]", (void*)sg.res, d.Width, d.Height, (int)d.Format, sg.n, sg.draws); }
+      else snprintf(b, sizeof b, " [? x%u: %d]", sg.n, sg.draws);
+      s += b;
+      if (s.size() > 3500) { Log("RT list %p%s", (void*)cl, s.c_str()); s.clear(); }
+    }
+    if (!s.empty()) Log("RT list %p%s", (void*)cl, s.c_str());
+  }
+  g_rtSeq.clear(); g_rtOrder.clear();
+  g_rtFrames--;
+}
+void CaptureRtLog(int frames) { g_rtFrames = frames; }
 static void STDMETHODCALLTYPE HookExecute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
   if (!g_queue.load() && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
     g_queue = q;
@@ -263,6 +321,7 @@ static void OnPresent(IDXGISwapChain* chain) {
   }
   if (g_eyeArmed.load() > 0) { Log("EYES frame ended with %d eye copies not seen", g_eyeArmed.load()); g_eyeArmed = 0; }
   if (g_eyeReq.exchange(0)) { g_eyeSeen = 0; g_eyeArmed = 2; Log("EYES armed at present %llu", g_presents.load()); }
+  RtFrameEnd();
   if (g_traceFrames.load() > 0) { Log("COPY frame end, %d big copies, present %llu", idx, g_presents.load()); g_traceFrames--; }
   {
     std::lock_guard<std::mutex> l(g_grabLock);
@@ -350,6 +409,13 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(lv[16], reinterpret_cast<void*>(&HookCopyRegion), reinterpret_cast<void**>(&g_origCopyRegion));
       MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
       Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
+      MH_CreateHook(lv[46], reinterpret_cast<void*>(&HookOMSet), reinterpret_cast<void**>(&g_origOMSet));
+      MH_CreateHook(lv[12], reinterpret_cast<void*>(&HookDraw), reinterpret_cast<void**>(&g_origDraw));
+      MH_CreateHook(lv[13], reinterpret_cast<void*>(&HookDrawIdx), reinterpret_cast<void**>(&g_origDrawIdx));
+      void** dv = *reinterpret_cast<void***>(dev);
+      MH_CreateHook(dv[20], reinterpret_cast<void*>(&HookCreateRtv), reinterpret_cast<void**>(&g_origCreateRtv));
+      Log("D3D probe hooks OMSetRenderTargets %s Draw %s DrawIndexed %s CreateRenderTargetView %s", MH_StatusToString(MH_EnableHook(lv[46])),
+          MH_StatusToString(MH_EnableHook(lv[12])), MH_StatusToString(MH_EnableHook(lv[13])), MH_StatusToString(MH_EnableHook(dv[20])));
       cl->Release(); al->Release();
     } else Log("D3D no command list for copy hooks");
   }

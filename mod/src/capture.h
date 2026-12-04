@@ -26,3 +26,6 @@ void CapturePresentInfo(int* sync, int* flags);
 // Back buffer size forced on the game's next ResizeBuffers (0 = the game's own); the game draws each eye at that size.
 void CaptureSetBufferSize(int w, int h);
 bool CaptureResizeNow();
+
+// Probe: log every command list's render targets and draws for this many frames.
+void CaptureRtLog(int frames);

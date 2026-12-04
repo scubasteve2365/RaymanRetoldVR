@@ -144,6 +144,12 @@ static std::atomic<int> g_stateReq{0};
 static std::atomic<int> g_vrOn{0};
 static std::atomic<float> g_fakeHz{0};
 static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the headset (default, Steve 2026-12-04), 2: diorama stage (lab only)
+// Screen: the game's picture flat on a panel fixed in the room, seen whole (menus, videos, splash screens; Steve
+// 2026-12-04, STANDARDS.md "Phase 1: build 1" item 12). Both eyes from the game's own camera with no eye distance.
+static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
+static std::atomic<int> g_panelAuto{0};   // what Auto picks now (1 = screen), set by the detector
+static std::atomic<int> g_panelNow{0};    // this frame
+static float g_savedEyeDist = -1;
 static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
 static bool g_vrStarted;
 static DWORD WINAPI VrStartThread(void*);
@@ -214,7 +220,19 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
   }
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
-  if (g_vrOn && g_camOverride) HeadForFrame();
+  if (g_vrOn) {
+    int pm = g_panelMode, want = pm == 2 ? 1 : pm == 1 ? 0 : (int)g_panelAuto;
+    if (want != g_panelNow) {
+      g_panelNow = want;
+      XrSetProjection(!want && g_camOverride == 1);
+      Log("SCREEN %s (%s)", want ? "game picture on the fixed screen" : "full 3D world", pm == 0 ? "Auto" : pm == 1 ? "World" : "Screen");
+    }
+    if (g_eyeDist) {
+      if (want) { if (g_savedEyeDist < 0) g_savedEyeDist = *g_eyeDist; *g_eyeDist = 0; }
+      else if (g_savedEyeDist >= 0) { *g_eyeDist = g_savedEyeDist; g_savedEyeDist = -1; }
+    }
+  }
+  if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
   if (g_focusSleepOff && app) app[0x64B] = 0;
   if (g_focusKeep && g_vrOn && app) app[0x64A] = 1;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
@@ -517,7 +535,8 @@ static void StageEye(int eye, uint8_t* rec) {
 static void* __fastcall ViewDataHook(void* view, void* rec, void* out) {
   int eye = t_eye;
   if (eye >= 0) {
-    if (g_camOverride == 1 && g_vrOn) OverrideEye(eye, (uint8_t*)rec);
+    if (g_panelNow) {}  // screen: the game's own camera
+    else if (g_camOverride == 1 && g_vrOn) OverrideEye(eye, (uint8_t*)rec);
     else if (g_camOverride == 2 && g_vrOn) StageEye(eye, (uint8_t*)rec);
     if (g_camLog > 0) { g_camLog--; LogRecord(g_camOverride ? "after" : "engine", eye, (const uint8_t*)rec); }
   }
@@ -596,6 +615,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
   else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
   else if (c == "clientsize") { int w = 0, hh = 0; sscanf(line.c_str(), "%*s %d %d", &w, &hh); ForceClientSize(GameWindow(), w, hh); ResolutionNudge(); }
+  else if (c == "rtlog") { CaptureRtLog(atoi(arg) > 0 ? atoi(arg) : 1); Log("CMD render target log for %d frames", atoi(arg) > 0 ? atoi(arg) : 1); }
+  else if (c == "screen") { g_panelMode = atoi(arg); Log("CMD screen mode %d (0 Auto, 1 World, 2 Screen)", (int)g_panelMode); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
