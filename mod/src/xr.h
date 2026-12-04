@@ -15,6 +15,8 @@ void XrSubmit(void* leftEye, void* rightEye);
 // Screen placement for the stereo screen used in groundwork: distance and width in metres.
 void XrSetScreen(float distance, float width);
 void XrRecenter();
+float XrScreenWidth();
+float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();
 // Game thread: newest eye poses in the LOCAL space and the eye tangents (left, right, up, down; positive numbers).

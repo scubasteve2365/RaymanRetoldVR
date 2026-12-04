@@ -39,7 +39,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 groundwork A (2026-12-03)";
+static const char* kBuild = "build 1 groundwork C stage (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -294,8 +294,13 @@ static SetVec2Fn g_camSetOffset;
 static thread_local int t_eye = -1;
 static std::atomic<int> g_camLog{0};        // log the next n eye camera records
 static std::atomic<float> g_worldScale{1.0f};  // game units per metre of head movement
-static std::atomic<int> g_backSign{1};      // +1: row 2 of the camera matrix points back (OpenXR +Z); -1: it points forward
-static std::atomic<int> g_fovHorizontal{0}; // the record's field of view is horizontal (1) or vertical (0)
+static std::atomic<int> g_backSign{-1};     // +1: row 2 of the camera matrix points back (OpenXR +Z); -1: it points forward (measured: camera at z -13 looks at the z 0 play plane with row 2 z +0.99)
+static std::atomic<int> g_fovHorizontal{1}; // the record's field of view is horizontal (1) or vertical (0); horizontal measured 2026-12-03 (object sizes vs a 90 x 90 view)
+static std::atomic<float> g_depth{1.0f};    // stage mode: eye offsets x Depth (Ori VR's Depth)
+static std::atomic<float> g_planeD{0.0f};   // stage mode: distance from the camera to the stage plane in game units (0 = where the view meets world z 0)
+static std::atomic<int> g_offSignX{-1}, g_offSignY{-1};  // sign of the record's projection offset against (tanR - tanL) and (tanU - tanD)
+static float g_fakeHead[3];                 // lab: added to both eyes' offsets (metres, x right, y up, z back)
+static float g_lastPlaneD = 10.f;
 static std::atomic<int> g_recenterHead{1};
 static float g_headPose[2][7], g_headTan[2][4];
 static bool g_headValid;
@@ -369,10 +374,55 @@ static void OverrideEye(int eye, uint8_t* rec) {
   g_camSetOffset(rec, off);
 }
 
+
+// Stage mode (camvr 2): the game's own view through a fixed window, as in Ori VR. The window is the slice of the
+// game's frustum at the play plane (distance d), shown in the room as the stage quad. Each eye looks through that
+// window from the game camera plus its head offset (metres x game units per metre of stage x Depth): off-axis.
+// Rotation stays the game's, the plane stays put, aspect stays the game's, so the game's 16:9 view is kept.
+static void StageEye(int eye, uint8_t* rec) {
+  int v = eye - 1;
+  if (v < 0 || v > 1 || !g_headValid) return;
+  const float* m = (const float*)rec;
+  float R[3] = {m[0], m[1], m[2]}, U[3] = {m[4], m[5], m[6]};
+  float F[3] = {-m[8] * g_backSign, -m[9] * g_backSign, -m[10] * g_backSign};
+  float half = (eye == 1 ? 1.f : -1.f) * (g_eyeDist ? *g_eyeDist : 0.f) * 0.5f;
+  float C[3] = {m[12] + R[0] * half, m[13] + R[1] * half, m[14] + R[2] * half};
+  float d = g_planeD;
+  if (d <= 0) {
+    if (F[2] > 0.2f || F[2] < -0.2f) { float t = -C[2] / F[2]; if (t > 0.5f && t < 1000.f) g_lastPlaneD = t; }
+    d = g_lastPlaneD;
+  }
+  float fov = *(float*)(rec + 0x100);
+  bool deg = fov > 3.2f;
+  if (deg) fov /= 57.29578f;
+  float a = *(float*)(rec + 0x104);
+  if (a < 0.1f) a = 16.f / 9.f;
+  float W = 2 * d * tanf(fov / 2), H = W / a;
+  float k = W / XrScreenWidth() * g_depth;
+  // Eye offset from the recentred head, yaw removed: x right, y up, z back (metres).
+  float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
+  float dd[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
+  float p[3] = {cy * dd[0] + sy * dd[2] + g_fakeHead[0], dd[1] + g_fakeHead[1], -sy * dd[0] + cy * dd[2] + g_fakeHead[2]};
+  float g[3] = {k * p[0], k * p[1], k * p[2]};
+  float Dz = d + g[2];
+  if (Dz < 0.05f * d) Dz = 0.05f * d;
+  float tL = (W / 2 + g[0]) / Dz, tR = (W / 2 - g[0]) / Dz, tU = (H / 2 - g[1]) / Dz, tD = (H / 2 + g[1]) / Dz;
+  alignas(16) float out[16];
+  for (int i = 0; i < 16; i++) out[i] = m[i];
+  for (int c = 0; c < 3; c++) out[12 + c] = C[c] + g[0] * R[c] + g[1] * U[c] - g[2] * F[c];
+  g_camSetTransform(rec, out);
+  float nf = 2 * atanf((tL + tR) / 2);
+  g_camSetFov(rec, deg ? nf * 57.29578f : nf);
+  g_camSetAspect(rec, (tL + tR) / (tU + tD));
+  alignas(16) float off[4] = {g_offSignX * (tR - tL) / (tL + tR), g_offSignY * (tU - tD) / (tU + tD), 0, 0};
+  g_camSetOffset(rec, off);
+}
+
 static void* __fastcall ViewDataHook(void* view, void* rec, void* out) {
   int eye = t_eye;
   if (eye >= 0) {
-    if (g_camOverride && g_vrOn) OverrideEye(eye, (uint8_t*)rec);
+    if (g_camOverride == 1 && g_vrOn) OverrideEye(eye, (uint8_t*)rec);
+    else if (g_camOverride == 2 && g_vrOn) StageEye(eye, (uint8_t*)rec);
     if (g_camLog > 0) { g_camLog--; LogRecord(g_camOverride ? "after" : "engine", eye, (const uint8_t*)rec); }
   }
   return g_origViewData(view, rec, out);
@@ -421,6 +471,10 @@ static void HandleCommand(const std::string& line) {
   else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
   else if (c == "screen") { float dd = 2.5f, ww = 3.2f; sscanf(line.c_str(), "%*s %f %f", &dd, &ww); XrSetScreen(dd, ww); Log("CMD screen %.2f m away, %.2f m wide", dd, ww); }
   else if (c == "recenter") { XrRecenter(); g_recenterHead = 1; Log("CMD recenter"); }
+  else if (c == "depth") { g_depth = (float)atof(arg); Log("CMD stage depth %.2f", (float)g_depth); }
+  else if (c == "planed") { g_planeD = (float)atof(arg); Log("CMD stage plane distance %.2f (0 = auto, last auto %.2f)", (float)g_planeD, g_lastPlaneD); }
+  else if (c == "offsign") { int sx = -1, sy = -1; sscanf(line.c_str(), "%*s %d %d", &sx, &sy); g_offSignX = sx < 0 ? -1 : 1; g_offSignY = sy < 0 ? -1 : 1; Log("CMD offset signs %d %d", (int)g_offSignX, (int)g_offSignY); }
+  else if (c == "fakehead") { sscanf(line.c_str(), "%*s %f %f %f", &g_fakeHead[0], &g_fakeHead[1], &g_fakeHead[2]); Log("CMD fake head offset %.3f %.3f %.3f m", g_fakeHead[0], g_fakeHead[1], g_fakeHead[2]); }
   else if (c == "winsize") {
     int ww = 0, hh = 0; sscanf(line.c_str(), "%*s %d %d", &ww, &hh);
     struct F { DWORD pid; HWND h; } f{GetCurrentProcessId(), nullptr};
@@ -432,7 +486,7 @@ static void HandleCommand(const std::string& line) {
     RECT c; GetClientRect(f.h, &c); Log("CMD winsize asked %dx%d, client now %ldx%ld", ww, hh, c.right, c.bottom);
   }
   else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
-  else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrSetProjection(g_camOverride != 0); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
+  else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
   else if (c == "scale") { g_worldScale = (float)atof(arg); Log("CMD world scale %.3f game units per metre", (float)g_worldScale); }
   else if (c == "backsign") { g_backSign = atoi(arg) < 0 ? -1 : 1; Log("CMD camera row 2 sign %d", (int)g_backSign); }
   else if (c == "fovh") { g_fovHorizontal = atoi(arg); Log("CMD record fov horizontal %d", (int)g_fovHorizontal); }

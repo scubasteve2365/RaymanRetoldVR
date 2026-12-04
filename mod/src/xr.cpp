@@ -70,7 +70,7 @@ static HANDLE g_frameEnded;
 static std::atomic<uint64_t> g_begun{0}, g_submitted{0}, g_noFrame{0}, g_endFail{0};
 
 // Screen placement (local space), set at the first frame and on recenter.
-static std::atomic<float> g_screenDist{2.5f}, g_screenWidth{3.2f};
+static std::atomic<float> g_screenDist{1.0f}, g_screenWidth{1.85f};  // the stage: Ori VR defaults (Steve, 2026-11-04)
 static std::atomic<bool> g_recenter{true};
 static std::atomic<bool> g_projection{false};
 static std::mutex g_viewLock;
@@ -254,6 +254,8 @@ bool XrRunning() { return g_running.load(); }
 double XrDisplayHz() { int64_t p = g_periodNs.load(); return p > 0 ? 1e9 / (double)p : 0; }
 void XrSetScreen(float distance, float width) { g_screenDist = distance; g_screenWidth = width; g_recenter = true; }
 void XrRecenter() { g_recenter = true; }
+float XrScreenWidth() { return g_screenWidth; }
+float XrScreenDist() { return g_screenDist; }
 
 static void PlaceScreen(XrTime t) {
   // Ahead of the head, level, facing it: yaw only.
