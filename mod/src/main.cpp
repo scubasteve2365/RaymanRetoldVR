@@ -344,7 +344,9 @@ static void LogGameSettings() {
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
   if (!g_headValid) return;
-  if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) for (int i = 0; i < 4; i++) g_headTan[e][i] = g_fakeTan[i];
+  if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) {  // the right eye gets the left eye's view mirrored, as in real headsets
+    g_headTan[e][0] = g_fakeTan[e ? 1 : 0]; g_headTan[e][1] = g_fakeTan[e ? 0 : 1]; g_headTan[e][2] = g_fakeTan[2]; g_headTan[e][3] = g_fakeTan[3];
+  }
   static bool told;
   if (!told) {
     told = true;
