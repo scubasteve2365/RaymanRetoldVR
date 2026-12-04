@@ -39,7 +39,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 groundwork D focus (2026-12-03)";
+static const char* kBuild = "build 1 groundwork E autostart (2026-12-03)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -137,7 +137,10 @@ static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0
 static std::atomic<int> g_stateReq{0};
 static std::atomic<int> g_vrOn{0};
 static std::atomic<float> g_fakeHz{0};
-static std::atomic<int> g_camOverride{0};   // 1: eyes from the headset
+static std::atomic<int> g_camOverride{2};   // 1: eyes from the headset (lab), 2: diorama stage (default)
+static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
+static bool g_vrStarted;
+static DWORD WINAPI VrStartThread(void*);
 static void HeadForFrame();  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
 
 // ---------------- pokes ----------------
@@ -213,6 +216,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   uint64_t r = g_origFrame(appv, a2, a3, a4);
 
   g_totalFrames++;
+  if (g_autoVr && !g_vrStarted && g_totalFrames == 120) { g_vrStarted = true; Log("VR starting by itself"); CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr); }
   TickStats& s = g_ts;
   if (!s.t0) s.t0 = now.QuadPart;
   if (s.last) { double dt = double(now.QuadPart - s.last) / g_qpf.QuadPart; if (dt > s.dtMax) s.dtMax = dt; }
@@ -440,7 +444,8 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 // ---------------- VR start ----------------
 static void SubmitEyes(void* l, void* r) { XrSubmit(l, r); }
 static DWORD WINAPI VrStartThread(void*) {
-  if (!CaptureReady()) { Log("VR capture not ready yet"); return 0; }
+  for (int i = 0; i < 600 && !CaptureReady(); i++) Sleep(100);
+  if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
   std::wstring dir(g_gameDir.begin(), g_gameDir.end());
   if (!XrInit(dir.c_str())) { Log("VR OpenXR not available, flat game continues"); return 0; }
   g_vrOn = 1;
@@ -469,7 +474,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "state") { g_stateReq = 1; }
   else if (c == "vr") {
     if (a == "off") { g_vrOn = 0; CaptureEyes(false, nullptr); if (g_stereoMode) *g_stereoMode = 0; Log("CMD vr off (session stays open)"); }
-    else CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr);
+    else { g_vrStarted = true; CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr); }
   }
   else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
   else if (c == "screen") { float dd = 2.5f, ww = 3.2f; sscanf(line.c_str(), "%*s %f %f", &dd, &ww); XrSetScreen(dd, ww); Log("CMD screen %.2f m away, %.2f m wide", dd, ww); }
