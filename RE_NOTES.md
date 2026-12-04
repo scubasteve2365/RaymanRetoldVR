@@ -156,3 +156,19 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 - Gameplay 10:22 to 10:24: 48 two-second windows, 42 at 71.99 to 72.00, rest 71.39 to 71.91; speed 0.9977 to 1.0051; worst frames 27 to 33 ms (the known periodic spikes). Log `2026-12-04\2026-12-04_build2_lab.log`.
 - Seen: the HUD and game menus are drawn into each eye's picture, so they stretch to the edges of the headset's view. Pre-rendered cinematics (letterboxed) are flat. TAA or DLSS ghosting on foliage at the image edges in the flat window.
 - Steam clash: at 10:16 Steam showed "logged in on another computer already playing fpsVR" (Steve in VR on RigA). Clicked Cancel, game not started; launched at 10:17 after Steve said RigA was free.
+
+## Build 2 on RigA, and build 3, 2026-12-04 (buildid 26720422 on both rigs)
+
+**Steve's build 2 run (RigA log `2026-12-04\riga_20261204_104926_RaymanRetoldVR.log`):** Pimax via SteamVR 2.19.6 ('lighthouse'), recommended 4056x3528 per eye. Game window was his 5120x1440 desktop, so each eye was 5120x1440. SteamVR's predicted frame period went to 36 then 24 Hz (throttled because frames were late), and the mod used that period as the game's limit: 24 fps, 2 steps per frame, game speed 0.80. He saw "cross-eyed" vision and fpsVR CPU and GPU in the red.
+
+**Wide window = pillarboxed picture (RigB 11:19):** a 1920x720 window (2.67:1) gave eye images with a 16:9 picture (1280x720) in the middle and black sides (`2026-12-04\w_wide_0.png`). So at 5120x1440 each eye held a 2560x1440 picture with black sides, and the projection layer stretched the whole 5120 width over the headset's view: picture squeezed into the middle, wrong disparity. This is the likely cause of the cross-eyed view. 1920x1061 (1.81:1) is drawn full width.
+
+**Projection offset signs verified for lopsided frusta (RigB 11:18, gameplay):** `faketan` 1.5 0.5 1 1 against 1 1 1 1 moved the scene right by 476 px in both eyes (expected 0.25 x 1920 = 480); 1 1 1.5 0.5 moved it down by 264 px (expected 0.25 x 1061 = 265). So the off-axis signs are right for headsets with off-centre eye views.
+
+**Build 3 (version.dll sha256 56dfae42cd25f417...):**
+- Limit at the headset's own rate: the shortest frame period seen (144 Hz null, logged once as "XR headset rate"), times a whole number if under 59. XRSTAT shows both.
+- Eye size from a fixed list (default 1920x1080), window set at VR start whatever the desktop; borderless or full-screen made a normal window. RigB's 1080-high monitor caps the client at 1920x1061 (Windows limits the window to the screen).
+- Headset eye tangents and orientations logged once (null: 1 1 1 1, 90 x 90, IPD 64 mm).
+- Snapshot: menu button or `snapshot`, both eyes as JPEGs in `<game>\vrlab_snaps` with index.txt; verified 11:19 (`111925_1_left.jpg`, `_right.jpg`).
+- Gameplay walk 11:19 to 11:20: 71.69 to 72.00 fps, speed 0.9956 to 1.0014. Log `2026-12-04\2026-12-04_build3_lab.log`.
+- Not verified: the window change when the game is in exclusive full screen on RigA.

@@ -1,6 +1,6 @@
 # Rayman Legends Retold VR: handoff
 
-Updated 2026-12-04. Phase: **build 2 (full 3D view) on RigA since 2026-12-04 10:24, waiting on Steve.** Build 2: version.dll sha256 `f902de9f9f3ad144...`, lab results in RE_NOTES "Build 2". Known: HUD and game menus stretch to the view's edges (next: HUD on its own panel), eyes 1920x1061 stretched over the headset view (soft).
+Updated 2026-12-04. Phase: **build 3 on RigA since 2026-12-04, waiting on Steve.** Build 3: version.dll sha256 `56dfae42cd25f417...`. Build 2 on RigA ran 24 fps with 5120x1440 eyes (his desktop, pillarboxed picture, likely the cross-eyed view); build 3 forces a 1920x1080 window and limits at the headset's own rate (RE_NOTES "Build 2 on RigA, and build 3"). Next: eye size from the headset (needs drawing larger than the window), HUD on its own panel.
 
 **Goal change (Steve, 2026-12-04, after build 1 in his headset): no diorama stage.** He wants the full 3D world shown around him, as in the UEVR profiles for the Little Nightmares games (a side-scroller shown as a full rendered world, not a window). Full 3D view (`camvr 1`, eyes from the headset on the projection layer) is now the default; stage mode stays only as a lab command. Build 1 also showed the mod menu behind the stage (only its bottom edge visible): fixed by the projection layer (menu is the last layer) and, in stage mode, by opening the menu in front of the stage.
 
