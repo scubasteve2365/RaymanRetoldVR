@@ -44,7 +44,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 3 (2026-12-04)";
+static const char* kBuild = "build 4 dev (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -331,7 +331,16 @@ static void QRot(const float q[4], const float v[3], float out[3]) {
   out[2] = v[2] + w * tz + (x * ty - y * tx);
 }
 
+static std::atomic<float> g_hudDist{2.0f};  // metres: where the game's own HUD, menus and videos appear (0 = the headset's own eye views)
 static float g_fakeTan[4];  // lab: left right up down tangents for both eyes (0 = the headset's own)
+// GAMESET: the engine's graphics settings that cost the most, read from their globals (HOOK_MAP section 5).
+static void LogGameSettings() {
+  if (!g_base) return;
+  auto I = [](uint32_t rva) { return *(int32_t*)(g_base + rva); };
+  auto B = [](uint32_t rva) { return (int)*(uint8_t*)(g_base + rva); };
+  Log("GAMESET upscaler %d (0 off 1 TAA 2 FSR 3 FSR3 4 XeSS 5 DLSS) quality %d mode %d | framegen %d | ray reconstruction %d | reflection probes %d | AO %d | DOF %d | motion blur %d | chromatic aberration %d | bloom %d | vignette %d | vsync %d",
+      I(0x8CAE4C0), I(0x8469A04), I(0x8469A08), I(0x8CAE4B8), B(0x8A81B81), I(0x8452850), B(0x848AFF9), B(0x8CA6899), B(0x8CA69C0), B(0x8455FC8), I(0x8455F90), B(0x8CA6B80), I(0x836223C));
+}
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
   if (!g_headValid) return;
@@ -395,7 +404,25 @@ static void OverrideEye(int eye, uint8_t* rec) {
   }
   out[3] = m[3]; out[7] = m[7]; out[11] = m[11]; out[15] = m[15];
   g_camSetTransform(rec, out);
-  const float* t = g_headTan[v];  // left, right, up, down
+  // The game draws its HUD, menus and videos at the same pixels in both eyes. Through the headset's own lopsided
+  // eye views those pixels point different ways in each eye (crossed: build 3, Pimax). So both eyes get views of the
+  // same size and shape, and each is turned inward by the angle that puts those shared pixels at HUD distance.
+  // The world is drawn for exactly these views and the runtime is told them, so it stays right.
+  float t[4];
+  {
+    float ipd = 0;
+    for (int i = 4; i < 7; i++) { float d = g_headPose[1][i] - g_headPose[0][i]; ipd += d * d; }
+    ipd = sqrtf(ipd);
+    float hc = g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f;
+    float cE = v == 0 ? hc : -hc;  // left eye's view centre turned right, right eye's turned left
+    float T = 0;
+    for (int e = 0; e < 2; e++) {
+      float ce = e == 0 ? hc : -hc;
+      T = std::max(T, std::max(g_headTan[e][0] + ce, g_headTan[e][1] - ce));
+    }
+    t[0] = T - cE; t[1] = T + cE;
+    t[2] = std::max(g_headTan[0][2], g_headTan[1][2]); t[3] = std::max(g_headTan[0][3], g_headTan[1][3]);
+  }
   float fov = g_fovHorizontal ? 2 * atanf((t[0] + t[1]) / 2) : 2 * atanf((t[2] + t[3]) / 2);
   if (*(float*)(rec + 0x100) > 3.2f) fov *= 57.29578f;  // the record keeps degrees
   g_camSetFov(rec, fov);
@@ -478,6 +505,7 @@ static DWORD WINAPI VrStartThread(void*) {
   if (ResolutionApplyAtStart()) Sleep(1500);  // let the game remake its buffers at the new size first
   SettingsApply();
   XrSetProjection(g_camOverride == 1);
+  LogGameSettings();
   g_vrOn = 1;
   CaptureForceSync0(true);
   CaptureEyes(true, SubmitEyes);
@@ -531,6 +559,9 @@ static void HandleCommand(const std::string& line) {
   }
   else if (c == "camlog") { g_camLog = atoi(arg) > 0 ? atoi(arg) : 6; Log("CMD log the next %d eye cameras", (int)g_camLog); }
   else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
+  else if (c == "bufsize") { int w = 0, h = 0; sscanf(line.c_str(), "%*s %d %d", &w, &h); CaptureSetBufferSize(w, h); CaptureResizeNow(); Log("CMD back buffer forced to %dx%d on the next resize (0 = game's own)", w, h); }
+  else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
+  else if (c == "gameset") { LogGameSettings(); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
   else if (c == "snapshot") { SnapshotStart(); }
   else if (c == "scale") { g_worldScale = (float)atof(arg); Log("CMD world scale %.3f game units per metre", (float)g_worldScale); }

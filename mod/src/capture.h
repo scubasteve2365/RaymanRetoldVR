@@ -22,3 +22,7 @@ void* CaptureGameQueue();
 // VR: present with sync interval 0 so the monitor's refresh never paces the game; the game's sync interval and flags as asked.
 void CaptureForceSync0(bool on);
 void CapturePresentInfo(int* sync, int* flags);
+
+// Back buffer size forced on the game's next ResizeBuffers (0 = the game's own); the game draws each eye at that size.
+void CaptureSetBufferSize(int w, int h);
+bool CaptureResizeNow();

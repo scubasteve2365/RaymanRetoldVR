@@ -286,9 +286,31 @@ static std::atomic<int> g_lastSync{-1}, g_lastFlags{0};
 static std::atomic<bool> g_forceSync0{false};
 void CaptureForceSync0(bool on) { g_forceSync0 = on; }
 void CapturePresentInfo(int* sync, int* flags) { *sync = g_lastSync; *flags = g_lastFlags; }
+using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+static ResizeBuffersFn g_origResize;
+static std::atomic<int> g_bufW{0}, g_bufH{0};
+static std::atomic<IDXGISwapChain*> g_gameChain{nullptr};
+static HRESULT STDMETHODCALLTYPE HookResize(IDXGISwapChain* s, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
+  UINT ow = w, oh = h;
+  if (g_bufW > 0 && g_bufH > 0) { w = g_bufW; h = g_bufH; }
+  HRESULT r = g_origResize(s, n, w, h, f, fl);
+  Log("D3D ResizeBuffers game asked %ux%u, made %ux%u: %lx", ow, oh, w, h, r);
+  return r;
+}
+void CaptureSetBufferSize(int w, int h) { g_bufW = w; g_bufH = h; }
+// Makes the game's swap chain remake its buffers now (at the forced size), as a window resize would.
+bool CaptureResizeNow() {
+  IDXGISwapChain* s = g_gameChain.load();
+  if (!s) return false;
+  DXGI_SWAP_CHAIN_DESC d{};
+  if (FAILED(s->GetDesc(&d))) return false;
+  Log("D3D game swap chain %ux%u, %u buffers, flags %#x", d.BufferDesc.Width, d.BufferDesc.Height, d.BufferCount, d.Flags);
+  return true;
+}
 static HRESULT STDMETHODCALLTYPE HookPresent(IDXGISwapChain* s, UINT a, UINT b) {
   g_lastSync = (int)a; g_lastFlags = (int)b;
   if (g_forceSync0 && t_depth == 0) a = 0;  // VR: the game's own limit sets the pace, never the monitor's vsync
+  if (t_depth == 0) g_gameChain = s;
   if (t_depth++ == 0) OnPresent(s);
   HRESULT r = g_origPresent(s, a, b);
   --t_depth;
@@ -346,7 +368,8 @@ static DWORD WINAPI SetupThread(void*) {
   void** sv = *reinterpret_cast<void***>(chain);
   MH_CreateHook(sv[8], reinterpret_cast<void*>(&HookPresent), reinterpret_cast<void**>(&g_origPresent));
   MH_CreateHook(sv[22], reinterpret_cast<void*>(&HookPresent1), reinterpret_cast<void**>(&g_origPresent1));
-  Log("D3D Present hooks %s %s", MH_StatusToString(MH_EnableHook(sv[8])), MH_StatusToString(MH_EnableHook(sv[22])));
+  MH_CreateHook(sv[13], reinterpret_cast<void*>(&HookResize), reinterpret_cast<void**>(&g_origResize));
+  Log("D3D Present hooks %s %s, ResizeBuffers %s", MH_StatusToString(MH_EnableHook(sv[8])), MH_StatusToString(MH_EnableHook(sv[22])), MH_StatusToString(MH_EnableHook(sv[13])));
   chain->Release(); factory->Release(); DestroyWindow(wnd); tmp->Release(); dev->Release();
   for (int i = 0; i < 300 && !g_queue.load(); ++i) Sleep(10);
   if (ID3D12CommandQueue* q = g_queue.load()) q->GetDevice(IID_PPV_ARGS(&g_device));
