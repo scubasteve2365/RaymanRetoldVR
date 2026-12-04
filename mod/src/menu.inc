@@ -321,6 +321,81 @@ static void InstallInputHooks() {
   }
 }
 
+
+// The game reads pads through Windows.Gaming.Input (Windows.Gaming.Input.dll is loaded, XInputGetState is never
+// called: RigB 2026-12-04). As in RiftApartVR: hook the shared implementation of IGamepad::GetCurrentReading
+// (slot 8) and IRawGameController::GetCurrentReading (slot 13), reached through a controller the mod asks for.
+// Needs a pad connected, so it is retried every second until it takes.
+struct GamepadReading { uint64_t timestamp; uint32_t buttons; uint32_t pad; double lt, rt, lx, ly, rx, ry; };
+using WgiGamepadReadFn = HRESULT(STDMETHODCALLTYPE*)(void*, GamepadReading*);
+using WgiRawReadFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32, uint8_t*, UINT32, int*, UINT32, double*, uint64_t*);
+static WgiGamepadReadFn g_origWgiGamepad;
+static WgiRawReadFn g_origWgiRaw;
+static HRESULT STDMETHODCALLTYPE HookWgiGamepad(void* self, GamepadReading* out) {
+  HRESULT r = g_origWgiGamepad(self, out);
+  ++g_wgiCalls;
+  if (SUCCEEDED(r) && out && PadBlocked()) { out->buttons = 0; out->lt = out->rt = out->lx = out->ly = out->rx = out->ry = 0; ++g_wgiBlocked; }
+  return r;
+}
+static HRESULT STDMETHODCALLTYPE HookWgiRaw(void* self, UINT32 nb, uint8_t* b, UINT32 ns, int* sw, UINT32 na, double* a, uint64_t* t) {
+  HRESULT r = g_origWgiRaw(self, nb, b, ns, sw, na, a, t);
+  ++g_wgiRawCalls;
+  static double lastAxes[16];  // rest values differ by controller: axes hold what they read before the menu opened
+  if (SUCCEEDED(r)) {
+    if (PadBlocked()) {
+      if (b) memset(b, 0, nb);
+      if (sw) memset(sw, 0, ns * sizeof(int));
+      if (a) memcpy(a, lastAxes, std::min<UINT32>(na, 16) * sizeof(double));
+    } else if (a) memcpy(lastAxes, a, std::min<UINT32>(na, 16) * sizeof(double));
+  }
+  return r;
+}
+struct ComLike { void** vt; };
+static void InstallWgiHooks() {
+  static bool padDone = false, rawDone = false, failed = false, inited = false;
+  if ((padDone && rawDone) || failed) return;
+  HMODULE combase = LoadLibraryW(L"combase.dll");
+  using RoInitFn = HRESULT(WINAPI*)(int);
+  using RoGetFactoryFn = HRESULT(WINAPI*)(void*, const GUID&, void**);
+  using MakeStringFn = HRESULT(WINAPI*)(const wchar_t*, UINT32, void**);
+  auto roInit = combase ? (RoInitFn)GetProcAddress(combase, "RoInitialize") : nullptr;
+  auto roFactory = combase ? (RoGetFactoryFn)GetProcAddress(combase, "RoGetActivationFactory") : nullptr;
+  auto makeString = combase ? (MakeStringFn)GetProcAddress(combase, "WindowsCreateString") : nullptr;
+  if (!roInit || !roFactory || !makeString) { failed = true; Log("WGI combase functions missing"); return; }
+  if (!inited) { roInit(1); inited = true; }  // multithreaded, on the mod's own menu thread
+  auto firstOf = [&](const wchar_t* cls, const GUID& iid) -> ComLike* {
+    void* name = nullptr;
+    if (FAILED(makeString(cls, (UINT32)wcslen(cls), &name))) return nullptr;
+    ComLike* statics = nullptr;
+    if (FAILED(roFactory(name, iid, (void**)&statics)) || !statics) return nullptr;
+    ComLike* vec = nullptr;
+    using GetVecFn = HRESULT(STDMETHODCALLTYPE*)(void*, ComLike**);
+    if (FAILED(((GetVecFn)statics->vt[10])(statics, &vec)) || !vec) return nullptr;
+    UINT32 n = 0;
+    using SizeFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32*);
+    ((SizeFn)vec->vt[7])(vec, &n);
+    if (!n) return nullptr;
+    ComLike* item = nullptr;
+    using GetAtFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT32, ComLike**);
+    if (FAILED(((GetAtFn)vec->vt[6])(vec, 0, &item))) return nullptr;
+    return item;
+  };
+  static const GUID kGamepadStatics{0x8BBCE529, 0xD49C, 0x39E9, {0x95, 0x60, 0xE4, 0x7D, 0xDE, 0x96, 0xB7, 0xC8}};
+  static const GUID kRawStatics{0xEB8D0792, 0xE95A, 0x4B19, {0xAF, 0xC7, 0x0A, 0x59, 0xF8, 0xBF, 0x75, 0x9E}};
+  if (!padDone) if (ComLike* p = firstOf(L"Windows.Gaming.Input.Gamepad", kGamepadStatics)) {
+    void* f = p->vt[8];
+    MH_STATUS a = MH_CreateHook(f, (void*)&HookWgiGamepad, (void**)&g_origWgiGamepad), b = MH_EnableHook(f);
+    Log("WGI gamepad hook %s %s", MH_StatusToString(a), MH_StatusToString(b));
+    padDone = true;
+  }
+  if (!rawDone) if (ComLike* p = firstOf(L"Windows.Gaming.Input.RawGameController", kRawStatics)) {
+    void* f = p->vt[13];
+    MH_STATUS a = MH_CreateHook(f, (void*)&HookWgiRaw, (void**)&g_origWgiRaw), b = MH_EnableHook(f);
+    Log("WGI raw controller hook %s %s", MH_StatusToString(a), MH_StatusToString(b));
+    rawDone = true;
+  }
+}
+
 // Every 16 ms: read the pad under the hooks, and the keys while the game's window is really in front.
 static bool GameInFront() {
   DWORD pid = 0; HWND f = GetForegroundWindow();
@@ -390,5 +465,9 @@ static void PollMenu() {
   if (redraw && g_menuOpen) { std::lock_guard<std::mutex> l(g_menuMu); MenuDraw(); }
 }
 static DWORD WINAPI MenuThread(void*) {
-  for (;;) { Sleep(16); if (g_vrOn && XrRunning()) PollMenu(); }
+  for (int i = 0;; i++) {
+    Sleep(16);
+    if (i % 60 == 0) InstallWgiHooks();
+    if (g_vrOn && XrRunning()) PollMenu();
+  }
 }

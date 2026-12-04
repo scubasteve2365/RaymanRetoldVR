@@ -145,6 +145,7 @@ static bool g_vrStarted;
 static DWORD WINAPI VrStartThread(void*);
 static std::atomic<bool> g_menuOpen{false};  // mod menu (menu.inc)
 static std::atomic<uint32_t> g_padCalls{0}, g_padBlocked{0}, g_rawKeys{0}, g_rawBlocked{0};
+static std::atomic<uint32_t> g_wgiCalls{0}, g_wgiRawCalls{0}, g_wgiBlocked{0};
 static void HeadForFrame();  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
 
 // ---------------- pokes ----------------
@@ -250,7 +251,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
       Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
       XrStats();
-      Log("INPUT pad reads %u (blocked %u), raw keys %u (blocked %u), menu %s", g_padCalls.load(), g_padBlocked.load(), g_rawKeys.load(), g_rawBlocked.load(), g_menuOpen.load() ? "open" : "closed");
+      Log("INPUT wgi reads %u raw %u (blocked %u), xinput reads %u (blocked %u), raw keys %u (blocked %u), menu %s", g_wgiCalls.load(), g_wgiRawCalls.load(), g_wgiBlocked.load(), g_padCalls.load(), g_padBlocked.load(), g_rawKeys.load(), g_rawBlocked.load(), g_menuOpen.load() ? "open" : "closed");
     }
     int mode = s.modeSeen;
     s = TickStats(); s.t0 = now.QuadPart; s.last = now.QuadPart; s.modeSeen = mode;
