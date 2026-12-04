@@ -295,6 +295,7 @@ static void MenuPlace(XrTime t) {
   if (len < 1e-4f) return;
   fx /= len; fz /= len;
   float yaw = atan2f(-fx, -fz), d = g_menuDist;
+  if (!g_projection && d > g_screenDist - 0.15f) d = std::max(0.3f, g_screenDist - 0.15f);  // stage mode: always in front of the stage
   g_menuPose.position = {loc.pose.position.x + fx * d, loc.pose.position.y - g_menuDrop, loc.pose.position.z + fz * d};
   g_menuPose.orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)};
   g_menuPlaced = true;
@@ -514,7 +515,6 @@ bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
   uint32_t n = 0;
   if (XR_FAILED(p_xrLocateViews(g_sess, &li, &vs, 2, &n, v)) || n < 2) return false;
   if (!(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
-  { std::lock_guard<std::mutex> l(g_viewLock); g_drawnViews[0] = v[0]; g_drawnViews[1] = v[1]; g_haveDrawn = true; }
   for (int e = 0; e < 2; e++) {
     const XrPosef& p = v[e].pose;
     float o[7] = {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w, p.position.x, p.position.y, p.position.z};
@@ -525,4 +525,17 @@ bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
   return true;
 }
 
+// The eye cameras call this with the pose and tangents each eye was drawn with, so the projection layer
+// tells the runtime exactly where each picture was taken from.
+void XrSetDrawnView(int e, const float pose[7], const float tans[4]) {
+  if (e < 0 || e > 1) return;
+  XrView v{XR_TYPE_VIEW};
+  v.pose.orientation = {pose[0], pose[1], pose[2], pose[3]};
+  v.pose.position = {pose[4], pose[5], pose[6]};
+  v.fov.angleLeft = -atanf(tans[0]); v.fov.angleRight = atanf(tans[1]);
+  v.fov.angleUp = atanf(tans[2]); v.fov.angleDown = -atanf(tans[3]);
+  std::lock_guard<std::mutex> l(g_viewLock);
+  g_drawnViews[e] = v;
+  if (e == 1) g_haveDrawn = true;
+}
 void XrSetProjection(bool on) { g_projection = on; Log("XR layer: %s", on ? "projection (eyes drawn from the headset pose)" : "stereo screen (two quads)"); }

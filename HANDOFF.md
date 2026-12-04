@@ -1,6 +1,8 @@
 # Rayman Legends Retold VR: handoff
 
-Updated 2026-12-04. Phase: **build 1 on RigA, waiting on Steve for the performance gate.**
+Updated 2026-12-04. Phase: **build 1 tested by Steve; build 2 (full 3D view) in progress.**
+
+**Goal change (Steve, 2026-12-04, after build 1 in his headset): no diorama stage.** He wants the full 3D world shown around him, as in the UEVR profiles for the Little Nightmares games (a side-scroller shown as a full rendered world, not a window). Full 3D view (`camvr 1`, eyes from the headset on the projection layer) is now the default; stage mode stays only as a lab command. Build 1 also showed the mod menu behind the stage (only its bottom edge visible): fixed by the projection layer (menu is the last layer) and, in stage mode, by opening the menu in front of the stage.
 
 ## Where things stand
 

@@ -41,7 +41,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 (2026-12-04)";
+static const char* kBuild = "build 2 full 3D (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -139,7 +139,7 @@ static std::atomic<int> g_scrWriteOn{0};  static std::atomic<float> g_scrWrite{0
 static std::atomic<int> g_stateReq{0};
 static std::atomic<int> g_vrOn{0};
 static std::atomic<float> g_fakeHz{0};
-static std::atomic<int> g_camOverride{2};   // 1: eyes from the headset (lab), 2: diorama stage (default)
+static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the headset (default, Steve 2026-12-04), 2: diorama stage (lab only)
 static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
 static bool g_vrStarted;
 static DWORD WINAPI VrStartThread(void*);
@@ -306,7 +306,7 @@ static SetFloatFn g_camSetFov, g_camSetAspect;
 static SetVec2Fn g_camSetOffset;
 static thread_local int t_eye = -1;
 static std::atomic<int> g_camLog{0};        // log the next n eye camera records
-static std::atomic<float> g_worldScale{1.0f};  // game units per metre of head movement
+static std::atomic<float> g_worldScale{4.0f};  // game units per metre of head movement and eye distance (menu World size = 100 / this)
 static std::atomic<int> g_backSign{-1};     // +1: row 2 of the camera matrix points back (OpenXR +Z); -1: it points forward (measured: camera at z -13 looks at the z 0 play plane with row 2 z +0.99)
 static std::atomic<int> g_fovHorizontal{1}; // the record's field of view is horizontal (1) or vertical (0); horizontal measured 2026-12-03 (object sizes vs a 90 x 90 view)
 static std::atomic<float> g_depth{1.0f};    // stage mode: eye offsets x Depth (Ori VR's Depth)
@@ -386,8 +386,9 @@ static void OverrideEye(int eye, uint8_t* rec) {
   if (*(float*)(rec + 0x100) > 3.2f) fov *= 57.29578f;  // the record keeps degrees
   g_camSetFov(rec, fov);
   g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
-  alignas(16) float off[4] = {(t[1] - t[0]) / (t[0] + t[1]), (t[2] - t[3]) / (t[2] + t[3]), 0, 0};
+  alignas(16) float off[4] = {g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
+  XrSetDrawnView(v, g_headPose[v], t);
 }
 
 
@@ -463,6 +464,7 @@ static DWORD WINAPI VrStartThread(void*) {
   ResolutionApplyAtStart();
   if (g_set.resPct < 100) Sleep(1500);  // let the game remake its buffers at the new size first
   SettingsApply();
+  XrSetProjection(g_camOverride == 1);
   g_vrOn = 1;
   CaptureForceSync0(true);
   CaptureEyes(true, SubmitEyes);

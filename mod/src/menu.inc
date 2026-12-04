@@ -12,6 +12,7 @@ struct Settings {
   float stageDist = 1.0f;    // m (Ori VR default Steve settled on)
   float stageWidth = 1.85f;  // m
   float depth = 1.0f;        // x eye offsets
+  float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int resPct = 100;          // percent of the largest 16:9 game window that fits the desktop; next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
 };
@@ -27,6 +28,7 @@ static void SettingsLoad() {
   g_set.stageDist = IniF("StageDistance", d.stageDist);
   g_set.stageWidth = IniF("StageWidth", d.stageWidth);
   g_set.depth = IniF("Depth", d.depth);
+  g_set.worldSize = IniF("WorldSize", d.worldSize);
   g_set.resPct = (int)IniF("Resolution", (float)d.resPct);
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
@@ -35,13 +37,14 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("StageDistance", g_set.stageDist); IniW("StageWidth", g_set.stageWidth); IniW("Depth", g_set.depth);
+  IniW("StageDistance", g_set.stageDist); IniW("StageWidth", g_set.stageWidth); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
   IniW("Resolution", (float)g_set.resPct);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
 static void SettingsApply() {
   XrSetScreen(g_set.stageDist, g_set.stageWidth);
   g_depth = g_set.depth;
+  g_worldScale = 100.f / g_set.worldSize;
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
 }
 
@@ -77,11 +80,11 @@ static void ResolutionApplyAtStart() {
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
     {"General", {{"Recenter", kButton, rRecenter}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
-    {"Stage", {{"Stage distance", kValue, rStageDist}, {"Stage size", kValue, rStageWidth}, {"Depth", kValue, rDepth}}},
+    {"View", {{"World size", kValue, rWorldSize}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
@@ -97,6 +100,7 @@ static std::string RowValue(int id) {
     case rStageDist: snprintf(b, sizeof b, "%.2f m", g_set.stageDist); break;
     case rStageWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.stageWidth); break;
     case rDepth: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.depth * 100)); break;
+    case rWorldSize: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.worldSize)); break;
     case rMenuDist: snprintf(b, sizeof b, "%.2f m", g_set.menuDist); break;
     case rMenuWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.menuWidth); break;
     case rMenuDrop: snprintf(b, sizeof b, g_set.menuDrop >= 0 ? "%.2f m below eyes" : "%.2f m above eyes", fabsf(g_set.menuDrop)); break;
@@ -107,14 +111,15 @@ static std::string RowHelp(int id) {
   char b[400] = "";
   int w = 0, h = 0, f = 0, cw = CaptureEyeInfo(&w, &h, &f) ? w : 0, ch = cw ? h : 0;
   switch (id) {
-    case rRecenter: return "Places the stage straight ahead of where you look now, at your eye height. The menu moves with it. Your headset's own recenter does the same.";
+    case rRecenter: return "Makes the way you face now the game camera's direction, and your head's position now its starting point. Your headset's own recenter does the same.";
+    case rWorldSize: return "How big the game world looks around you. Smaller makes it a model you look into with strong 3D, bigger makes it closer to life size with less depth. Your head moves the view by the same amount.";
     case rResolution: {
       int nw, nh; ResolutionSize(g_set.resPct, &nw, &nh);
       snprintf(b, sizeof b, "How many pixels the game draws for each eye. Lower is faster and softer. Running now: %dx%d per eye. Next launch: %s. Changes apply when the game starts again.",
                cw, ch, g_set.resPct >= 100 ? "the game's own window size" : (std::to_string(nw) + "x" + std::to_string(nh)).c_str());
       return b;
     }
-    case rReset: return "Puts every setting in this menu back to its default: stage 1.85 m wide at 1.00 m, depth 100%, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rReset: return "Puts every setting in this menu back to its default: world size 25%, resolution 100%, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the stage (the game's picture) is from you. Rayman's path stays on the stage; the world behind and in front of it keeps its depth.";
     case rStageWidth: return "How wide the stage is. Bigger fills more of your view, smaller looks more like a model on a table.";
@@ -249,6 +254,7 @@ static bool MenuChange(int dir, bool select) {
       case rStageDist: step(g_set.stageDist, 0.05f, 0.4f, 3.0f); break;
       case rStageWidth: step(g_set.stageWidth, 0.05f, 0.6f, 4.0f); break;
       case rDepth: step(g_set.depth, 0.1f, 0.0f, 3.0f); break;
+      case rWorldSize: step(g_set.worldSize, 5.0f, 5.0f, 100.0f); break;
       case rMenuDist: step(g_set.menuDist, 0.05f, 0.4f, 3.0f); break;
       case rMenuWidth: step(g_set.menuWidth, 0.05f, 0.5f, 2.5f); break;
       case rMenuDrop: step(g_set.menuDrop, 0.05f, -0.5f, 0.8f); break;

@@ -21,6 +21,8 @@ int XrRecenterCount();
 // Mod menu panel: RGBA pixels made on the CPU, shown on its own quad on top, fixed where it opened.
 void XrMenuShow(const uint32_t* rgba, int width, int height);
 void XrMenuHide();
+// Full 3D view: the pose (x y z w, then position) and tangents (left right up down) eye e was drawn with.
+void XrSetDrawnView(int e, const float pose[7], const float tans[4]);
 void XrSetMenuPlace(float distance, float width, float drop);
 float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
