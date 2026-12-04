@@ -1,6 +1,6 @@
 # Rayman Legends Retold VR: handoff
 
-Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has been handed to RigA yet.
+Updated 2026-12-03. Phase: **build 1 groundwork** (feasibility passed on RigB). Nothing has been handed to RigA yet.
 
 ## Where things stand
 
@@ -11,7 +11,12 @@ Updated 2026-12-03. Phase: **feasibility evening** (before build 1). Nothing has
 - Probe 1 run 2026-12-03 (RE_NOTES "Probe 1 run"): 60 cap lifted by writing the two limit globals, game speed 1.000 at 72 and uncapped. Engine Stereo3D mode 2 gives two eyes in one frame at 72 fps, but gameplay picture is streaked (packing pass, not verified which). Zero-difference control not valid yet.
 - Steve answered cap/tick, stereo route and cloud sync (2026-12-03). Items 4 to 7 (RT reflections off, HUD on stage, stage rows in build 1, DLSS per eye after measuring) go ahead on the recommendation unless he says otherwise.
 - Probe 2 (2026-12-03, RE_NOTES "Probe 2"): the squeezed modes streak; Stereo3D mode 4 renders both eyes full size with DLSS, post and HUD, and the engine copies each finished eye out (SaveStereoTex). Grabbed both eyes of one gameplay frame: zero-difference passes, dy 0, eye distance moves them. Two eyes cost 415 to 265 fps uncapped, hold 72 at speed 1.000.
-- Next: build 1 groundwork on that route: take each eye's copy as the OpenXR eye image, drive the eye camera from the headset (EYE_SETUP_BODY), limit = OpenXR display rate, signature for the framework singleton, launch.py retries once on the Ubisoft Connect start failure.
+- First VR runs (2026-12-03 18:52 to 19:36, RE_NOTES "First VR runs"): OpenXR on the game's own queue, both eyes from the engine every frame, 72.00 fps at game speed 1.000 in gameplay through SteamVR (null headset). Last good build: groundwork D, version.dll sha256 `555bca94d217ba9e...`, openxr_loader.dll `b0d0eed4e2b6aeb3...`. Not handed to RigA.
+- Stage mode (`camvr 2`, Ori VR's diorama): a window onto the play plane, shown as a 1.85 m stage at 1.0 m. Checked by script: zero-difference control passes, the play plane stays put, background and foreground move the right way for sideways, up and lean. The game keeps a 16:9 picture whatever the window size, so a full headset view per eye is not possible through the game's view; the stage fits that.
+- Fixed: the game steps logic every frame (1.2x at 72) and pauses play when its window loses focus; VR now keeps the focus byte set.
+- Lab: after `stop` with VR open, run `lab.py RaymanRetoldVR steamvr_off` before launching again, or Steam says "Game already running".
+- Open: divergence risk for far scenery at Depth 1 (needs Depth and pop-out rows); periodic 20 to 29 ms frame spikes every few seconds (not traced); frame number not stamped in the eye images yet.
+- Next: VR starts by itself and stage mode is the default, then the basic mod menu (open/close, recenter, explanation area, resolution, HUD and menu placement, stage distance, size, Depth), then build 1 to RigA.
 
 ## How to launch on RigB
 
