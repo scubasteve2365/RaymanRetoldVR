@@ -1,0 +1,394 @@
+// Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
+// Basic mod menu (Phase 1, build 1). Included by main.cpp after the stage globals.
+// Layout and input follow RiftApartVR's GDI menu (same author, MIT): drawn on the CPU with GDI, shown on its own
+// OpenXR quad on top of everything, fixed in the room where it opens.
+//
+// Controls: hold both sticks 0.5 s, or Insert, opens and closes. D-pad or left stick up/down picks a row,
+// left/right changes it, A selects, B closes, LB/RB or LT/RT change tab. Keyboard: arrows, Enter, Esc,
+// Page Up/Down. While it is open the game sees an idle pad and no keys.
+
+// ---------------- settings (saved at once to RaymanRetoldVR.ini in the game folder) ----------------
+struct Settings {
+  float stageDist = 1.0f;    // m (Ori VR default Steve settled on)
+  float stageWidth = 1.85f;  // m
+  float depth = 1.0f;        // x eye offsets
+  int resPct = 100;          // percent of the largest 16:9 game window that fits the desktop; next launch
+  float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
+};
+static Settings g_set;
+static std::string IniPath() { return g_gameDir + "\\RaymanRetoldVR.ini"; }
+static float IniF(const char* k, float def) {
+  char b[64]; GetPrivateProfileStringA("VR", k, "", b, sizeof b, IniPath().c_str());
+  return b[0] ? (float)atof(b) : def;
+}
+static void IniW(const char* k, float v) { char b[64]; snprintf(b, sizeof b, "%.3f", v); WritePrivateProfileStringA("VR", k, b, IniPath().c_str()); }
+static void SettingsLoad() {
+  Settings d;
+  g_set.stageDist = IniF("StageDistance", d.stageDist);
+  g_set.stageWidth = IniF("StageWidth", d.stageWidth);
+  g_set.depth = IniF("Depth", d.depth);
+  g_set.resPct = (int)IniF("Resolution", (float)d.resPct);
+  g_set.menuDist = IniF("MenuDistance", d.menuDist);
+  g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
+  g_set.menuDrop = IniF("MenuDrop", d.menuDrop);
+  Log("SETTINGS stage %.2f m wide at %.2f m, depth %.2f, resolution %d%%, menu %.2f m wide at %.2f m, %.2f m down (%s)",
+      g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
+}
+static void SettingsSave() {
+  IniW("StageDistance", g_set.stageDist); IniW("StageWidth", g_set.stageWidth); IniW("Depth", g_set.depth);
+  IniW("Resolution", (float)g_set.resPct);
+  IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
+}
+static void SettingsApply() {
+  XrSetScreen(g_set.stageDist, g_set.stageWidth);
+  g_depth = g_set.depth;
+  XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
+}
+
+// Resolution: the game draws each eye at its window's size, 16:9 inside it. 100% = the largest 16:9 client the
+// desktop holds. A window change while VR runs would change the eye size under the open swapchains, so it is
+// applied at the next launch, before VR starts.
+static HWND GameWindow() {
+  struct F { DWORD pid; HWND h; } f{GetCurrentProcessId(), nullptr};
+  EnumWindows([](HWND h, LPARAM l) -> BOOL { auto* f = (F*)l; DWORD p = 0; GetWindowThreadProcessId(h, &p);
+    if (p == f->pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) { f->h = h; return FALSE; } return TRUE; }, (LPARAM)&f);
+  return f.h;
+}
+static void ResolutionSize(int pct, int* w, int* h) {
+  HWND wnd = GameWindow();
+  HMONITOR mon = MonitorFromWindow(wnd ? wnd : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{sizeof mi}; GetMonitorInfoW(mon, &mi);
+  int mw = mi.rcMonitor.right - mi.rcMonitor.left, mh = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  int fw = mw, fh = mw * 9 / 16;
+  if (fh > mh) { fh = mh; fw = mh * 16 / 9; }
+  *w = fw * pct / 100; *h = fh * pct / 100;
+}
+static void ResolutionApplyAtStart() {
+  if (g_set.resPct >= 100) return;  // 100%: the game's own window, as the player set it
+  HWND wnd = GameWindow();
+  if (!wnd) { Log("RES no game window yet"); return; }
+  int w, h; ResolutionSize(g_set.resPct, &w, &h);
+  RECT r{0, 0, w, h}; AdjustWindowRectEx(&r, (DWORD)GetWindowLongPtrW(wnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(wnd, GWL_EXSTYLE));
+  SetWindowPos(wnd, nullptr, 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+  RECT c; GetClientRect(wnd, &c);
+  Log("RES %d%%: window asked %dx%d, client now %ldx%ld", g_set.resPct, w, h, c.right, c.bottom);
+}
+
+// ---------------- menu model ----------------
+enum RowKind { kButton, kValue };
+struct Row { const char* label; RowKind kind; int id; };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset };
+struct Tab { const char* name; std::vector<Row> rows; };
+static std::vector<Tab> g_tabs = {
+    {"General", {{"Recenter", kButton, rRecenter}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
+    {"Stage", {{"Stage distance", kValue, rStageDist}, {"Stage size", kValue, rStageWidth}, {"Depth", kValue, rDepth}}},
+    {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
+};
+static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
+static std::atomic<bool> g_menuKeys{false};
+static int g_tab, g_row;
+static std::mutex g_menuMu;
+
+static std::string RowValue(int id) {
+  char b[160] = "";
+  int w, h;
+  switch (id) {
+    case rResolution: ResolutionSize(g_set.resPct, &w, &h); snprintf(b, sizeof b, "%d%%  (%dx%d)", g_set.resPct, w, h); break;
+    case rStageDist: snprintf(b, sizeof b, "%.2f m", g_set.stageDist); break;
+    case rStageWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.stageWidth); break;
+    case rDepth: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.depth * 100)); break;
+    case rMenuDist: snprintf(b, sizeof b, "%.2f m", g_set.menuDist); break;
+    case rMenuWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.menuWidth); break;
+    case rMenuDrop: snprintf(b, sizeof b, g_set.menuDrop >= 0 ? "%.2f m below eyes" : "%.2f m above eyes", fabsf(g_set.menuDrop)); break;
+  }
+  return b;
+}
+static std::string RowHelp(int id) {
+  char b[400] = "";
+  int w = 0, h = 0, f = 0, cw = CaptureEyeInfo(&w, &h, &f) ? w : 0, ch = cw ? h : 0;
+  switch (id) {
+    case rRecenter: return "Places the stage straight ahead of where you look now, at your eye height. The menu moves with it. Your headset's own recenter does the same.";
+    case rResolution: {
+      int nw, nh; ResolutionSize(g_set.resPct, &nw, &nh);
+      snprintf(b, sizeof b, "How many pixels the game draws for each eye. Lower is faster and softer. Running now: %dx%d per eye. Next launch: %s. Changes apply when the game starts again.",
+               cw, ch, g_set.resPct >= 100 ? "the game's own window size" : (std::to_string(nw) + "x" + std::to_string(nh)).c_str());
+      return b;
+    }
+    case rReset: return "Puts every setting in this menu back to its default: stage 1.85 m wide at 1.00 m, depth 100%, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
+    case rStageDist: return "How far the stage (the game's picture) is from you. Rayman's path stays on the stage; the world behind and in front of it keeps its depth.";
+    case rStageWidth: return "How wide the stage is. Bigger fills more of your view, smaller looks more like a model on a table.";
+    case rDepth:
+      snprintf(b, sizeof b, "How strong the 3D is. 0%% is flat, 100%% is natural for the stage size. Lower it if far scenery is hard to focus on. Now %d%%.", (int)lroundf(g_set.depth * 100));
+      return b;
+    case rMenuDist: return "How far this menu opens from you. It stays where it opened until you close it.";
+    case rMenuWidth: return "How wide this menu is.";
+    case rMenuDrop: return "How far below your eye height this menu opens.";
+  }
+  return "";
+}
+
+// ---------------- drawing (GDI, then RGBA for the headset) ----------------
+static const int kMenuW = 1100, kMenuH = 700;
+static std::vector<uint32_t> g_lastMenu;
+static void MenuDraw() {
+  BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = kMenuW; bi.bmiHeader.biHeight = -kMenuH;
+  bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+  HDC dc = CreateCompatibleDC(nullptr);
+  void* bits = nullptr;
+  HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!bmp) { DeleteDC(dc); return; }
+  HGDIOBJ oldBmp = SelectObject(dc, bmp);
+  // Colours taken from the game's own menus: deep teal panels, pale cyan highlight, white text, warm yellow title.
+  const COLORREF cBg = RGB(10, 34, 38), cPanel = RGB(16, 52, 57), cSel = RGB(38, 112, 110), cLine = RGB(92, 210, 205);
+  const COLORREF cText = RGB(240, 244, 240), cValue = RGB(160, 240, 232), cTitle = RGB(246, 196, 72), cDim = RGB(150, 175, 172);
+  auto fill = [&](int x, int y, int w, int h, COLORREF c) { RECT r{x, y, x + w, y + h}; HBRUSH b = CreateSolidBrush(c); FillRect(dc, &r, b); DeleteObject(b); };
+  fill(0, 0, kMenuW, kMenuH, cBg);
+  fill(0, 0, kMenuW, 4, cLine); fill(0, kMenuH - 4, kMenuW, 4, cLine);
+  SetBkMode(dc, TRANSPARENT);
+  HFONT fTitle = CreateFontW(46, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+  HFONT fTab = CreateFontW(36, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+  HFONT fRow = CreateFontW(36, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+  HFONT fTip = CreateFontW(29, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+  HFONT fSmall = CreateFontW(24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Bahnschrift");
+  HGDIOBJ oldFont = SelectObject(dc, fTitle);
+  SetTextColor(dc, cTitle);
+  RECT r{40, 22, kMenuW - 40, 80};
+  DrawTextA(dc, "Rayman Legends Retold VR", -1, &r, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  SelectObject(dc, fSmall); SetTextColor(dc, cDim);
+  DrawTextA(dc, kBuild, -1, &r, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  // Tabs
+  SelectObject(dc, fTab);
+  int tw = (kMenuW - 80) / (int)g_tabs.size();
+  for (int t = 0; t < (int)g_tabs.size(); t++) {
+    int x = 40 + t * tw;
+    if (t == g_tab) { fill(x + 6, 96, tw - 12, 54, cSel); fill(x + 6, 146, tw - 12, 4, cLine); }
+    else fill(x + 6, 96, tw - 12, 54, cPanel);
+    SetTextColor(dc, t == g_tab ? cText : cDim);
+    RECT a{x, 96, x + tw, 150};
+    DrawTextA(dc, g_tabs[t].name, -1, &a, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  }
+  // Rows
+  SelectObject(dc, fRow);
+  const auto& rows = g_tabs[g_tab].rows;
+  for (int i = 0; i < (int)rows.size(); i++) {
+    int y = 176 + i * 62;
+    if (i == g_row) { fill(40, y, kMenuW - 80, 56, cSel); fill(40, y, 6, 56, cLine); }
+    SetTextColor(dc, cText);
+    RECT a{70, y, kMenuW - 60, y + 56};
+    DrawTextA(dc, rows[i].label, -1, &a, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    if (rows[i].kind == kValue) {
+      std::string v = RowValue(rows[i].id);
+      if (i == g_row) v = "<  " + v + "  >";
+      SetTextColor(dc, cValue);
+      DrawTextA(dc, v.c_str(), -1, &a, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    }
+  }
+  // Explanation area
+  fill(40, 470, kMenuW - 80, 150, cPanel);
+  fill(40, 470, kMenuW - 80, 3, cLine);
+  SelectObject(dc, fTip); SetTextColor(dc, cText);
+  std::string help = rows.empty() ? "" : RowHelp(rows[g_row].id);
+  RECT t{60, 482, kMenuW - 60, 612};
+  DrawTextA(dc, help.c_str(), -1, &t, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+  // Footer
+  SelectObject(dc, fSmall); SetTextColor(dc, cDim);
+  RECT f{40, 630, kMenuW - 40, 690};
+  DrawTextA(dc, g_menuKeys ? "PgUp / PgDn: tab     Arrows: choose and change     Enter: select     Esc or Insert: close"
+                           : "LB / RB or LT / RT: tab     D-pad: choose and change     A: select     B: close", -1, &f, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+  GdiFlush();
+  std::vector<uint32_t> rgba((size_t)kMenuW * kMenuH);
+  const uint32_t* src = (const uint32_t*)bits;
+  for (size_t i = 0; i < rgba.size(); i++) {
+    uint32_t p = src[i];  // BGRA from GDI, alpha unused
+    rgba[i] = 0xF0000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+  }
+  SelectObject(dc, oldFont); SelectObject(dc, oldBmp);
+  DeleteObject(fTitle); DeleteObject(fTab); DeleteObject(fRow); DeleteObject(fTip); DeleteObject(fSmall);
+  DeleteObject(bmp); DeleteDC(dc);
+  XrMenuShow(rgba.data(), kMenuW, kMenuH);
+  g_lastMenu.swap(rgba);
+}
+// Lab: the last menu picture as a BMP (what the headset gets).
+static void MenuSaveBmp(const std::string& path) {
+  if (g_lastMenu.empty()) return;
+  FILE* f = fopen(path.c_str(), "wb"); if (!f) return;
+  BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+  ih.biSize = sizeof ih; ih.biWidth = kMenuW; ih.biHeight = -kMenuH; ih.biPlanes = 1; ih.biBitCount = 32;
+  fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + (DWORD)g_lastMenu.size() * 4;
+  fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f);
+  for (uint32_t p : g_lastMenu) { uint32_t q = (p & 0xFF00FF00u) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF); fwrite(&q, 4, 1, f); }
+  fclose(f);
+}
+
+static void MenuOpen() {
+  std::lock_guard<std::mutex> l(g_menuMu);
+  g_menuOpen = true; g_padSwallow = true;
+  MenuDraw();
+  Log("MENU opened");
+}
+static void MenuClose() {
+  std::lock_guard<std::mutex> l(g_menuMu);
+  g_menuOpen = false; g_padSwallow = true;
+  XrMenuHide();
+  Log("MENU closed");
+}
+// Returns true when the row asks to close the menu.
+static bool MenuChange(int dir, bool select) {
+  const auto& rows = g_tabs[g_tab].rows;
+  if (rows.empty()) return false;
+  int id = rows[g_row].id;
+  auto step = [&](float& v, float s, float lo, float hi) { v = std::fmin(hi, std::fmax(lo, roundf((v + dir * s) / s) * s)); };
+  if (select && rows[g_row].kind == kButton) {
+    if (id == rRecenter) { XrRecenter(); Log("MENU recenter"); }
+    else if (id == rReset) { g_set = Settings(); Log("MENU reset to defaults"); }
+    else if (id == rClose) return true;
+  } else if (dir != 0) {
+    switch (id) {
+      case rResolution: g_set.resPct = std::max(50, std::min(100, g_set.resPct + dir * 10)); break;
+      case rStageDist: step(g_set.stageDist, 0.05f, 0.4f, 3.0f); break;
+      case rStageWidth: step(g_set.stageWidth, 0.05f, 0.6f, 4.0f); break;
+      case rDepth: step(g_set.depth, 0.1f, 0.0f, 3.0f); break;
+      case rMenuDist: step(g_set.menuDist, 0.05f, 0.4f, 3.0f); break;
+      case rMenuWidth: step(g_set.menuWidth, 0.05f, 0.5f, 2.5f); break;
+      case rMenuDrop: step(g_set.menuDrop, 0.05f, -0.5f, 0.8f); break;
+      default: return false;
+    }
+  } else return false;
+  SettingsSave();
+  SettingsApply();
+  if (id == rMenuDist || id == rMenuWidth || id == rMenuDrop) Log("MENU menu placement %.2f m wide at %.2f m, %.2f m down", g_set.menuWidth, g_set.menuDist, g_set.menuDrop);
+  else if (id != rRecenter) Log("MENU %s -> %s", rows[g_row].label, RowValue(id).c_str());
+  return false;
+}
+
+// ---------------- input: the game sees an idle pad and no keys while the menu is open ----------------
+static bool PadBlocked() { return g_menuOpen.load() || g_padSwallow.load(); }
+static bool KeysBlocked() { return g_menuOpen.load() || g_keysSwallow.load(); }
+using XInputGetStateFn = DWORD(WINAPI*)(DWORD, void*);
+static XInputGetStateFn g_origXInput, g_origXInputEx;
+template <XInputGetStateFn* Orig>
+static DWORD WINAPI HookXInput(DWORD pad, void* state) {
+  ++g_padCalls;
+  DWORD r = (*Orig)(pad, state);
+  if (r == 0 && PadBlocked()) {
+    DWORD packet = *(DWORD*)state;
+    memset(state, 0, 16);
+    *(DWORD*)state = packet;
+    ++g_padBlocked;
+  }
+  return r;
+}
+using GetRawInputDataFn = UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, PUINT, UINT);
+static GetRawInputDataFn g_origRawData;
+static std::atomic<uint64_t> g_rawDownBlocked[4];
+static UINT WINAPI HookRawData(HRAWINPUT h, UINT cmd, LPVOID data, PUINT size, UINT headerSize) {
+  UINT r = g_origRawData(h, cmd, data, size, headerSize);
+  if (data && cmd == RID_INPUT && r != (UINT)-1 && r >= sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD)) {
+    RAWINPUT* ri = (RAWINPUT*)data;
+    if (ri->header.dwType == RIM_TYPEKEYBOARD) {
+      ++g_rawKeys;
+      UINT vk = ri->data.keyboard.VKey;
+      bool up = (ri->data.keyboard.Flags & RI_KEY_BREAK) != 0, blank = false;
+      // A key whose press the game never saw also loses its release, so nothing sticks and Esc never pauses.
+      if (vk < 256) {
+        uint64_t bit = 1ull << (vk % 64);
+        if (!up && KeysBlocked()) { g_rawDownBlocked[vk / 64].fetch_or(bit); blank = true; }
+        else if (up && (g_rawDownBlocked[vk / 64].fetch_and(~bit) & bit)) blank = true;
+      }
+      if (blank) { ri->data.keyboard.MakeCode = 0; ri->data.keyboard.VKey = 0xFF; ++g_rawBlocked; }
+    }
+  }
+  return r;
+}
+static void InstallInputHooks() {
+  void* f = (void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetRawInputData");
+  MH_STATUS a = f ? MH_CreateHook(f, (void*)&HookRawData, (void**)&g_origRawData) : MH_ERROR_FUNCTION_NOT_FOUND;
+  MH_STATUS b = f ? MH_EnableHook(f) : MH_ERROR_FUNCTION_NOT_FOUND;
+  Log("INPUT raw input hook %s %s", MH_StatusToString(a), MH_StatusToString(b));
+  // The game ships its own XInput1_4.dll next to the exe; LoadLibrary finds that copy first, the same one the game loads.
+  HMODULE x = LoadLibraryW(L"xinput1_4.dll");
+  char path[MAX_PATH] = ""; if (x) GetModuleFileNameA(x, path, MAX_PATH);
+  struct Item { const char* name; void* hook; void** orig; } items[] = {
+      {"XInputGetState", (void*)&HookXInput<&g_origXInput>, (void**)&g_origXInput},
+      {MAKEINTRESOURCEA(100), (void*)&HookXInput<&g_origXInputEx>, (void**)&g_origXInputEx},
+  };
+  for (auto& it : items) {
+    void* p = x ? (void*)GetProcAddress(x, it.name) : nullptr;
+    if (!p) continue;
+    MH_STATUS s = MH_CreateHook(p, it.hook, it.orig), e = MH_EnableHook(p);
+    Log("INPUT xinput hook %s in %s: %s %s", IS_INTRESOURCE(it.name) ? "ordinal 100" : it.name, path, MH_StatusToString(s), MH_StatusToString(e));
+  }
+}
+
+// Every 16 ms: read the pad under the hooks, and the keys while the game's window is really in front.
+static bool GameInFront() {
+  DWORD pid = 0; HWND f = GetForegroundWindow();
+  if (f) GetWindowThreadProcessId(f, &pid);
+  return pid == GetCurrentProcessId();
+}
+static void PollMenu() {
+  XInputGetStateFn get = g_origXInput;
+  struct { DWORD packet; WORD buttons; uint8_t lt, rt; short lx, ly, rx, ry; } st{};
+  WORD buttons = 0; short lx = 0, ly = 0; uint8_t lt = 0, rt = 0;
+  if (get) for (DWORD pad = 0; pad < 4; ++pad) if (get(pad, &st) == 0) {
+    buttons |= st.buttons; lt = std::max(lt, st.lt); rt = std::max(rt, st.rt);
+    if (abs(st.lx) > abs(lx)) lx = st.lx;
+    if (abs(st.ly) > abs(ly)) ly = st.ly;
+  }
+  bool front = GameInFront();
+  auto key = [front](int vk) { return front && (GetAsyncKeyState(vk) & 0x8000) != 0; };
+  ULONGLONG now = GetTickCount64();
+  // Insert opens and closes, on the press only.
+  static bool keyWas = false;
+  bool keyNow = key(VK_INSERT);
+  bool anyNav = keyNow || key(VK_UP) || key(VK_DOWN) || key(VK_LEFT) || key(VK_RIGHT) || key(VK_RETURN) || key(VK_ESCAPE) || key(VK_PRIOR) || key(VK_NEXT);
+  if (g_keysSwallow && !g_menuOpen && !anyNav) g_keysSwallow = false;
+  if (keyNow && !keyWas) {
+    keyWas = true; g_menuKeys = true;
+    if (g_menuOpen) { MenuClose(); g_keysSwallow = true; } else MenuOpen();
+    return;
+  }
+  keyWas = keyNow;
+  // Both sticks clicked and held 0.5 s.
+  static ULONGLONG since = 0; static bool fired = false;
+  bool held = (buttons & 0x00C0) == 0x00C0;
+  if (!held) { since = 0; fired = false; }
+  else if (!since) since = now;
+  else if (!fired && now - since >= 500) { fired = true; g_menuKeys = false; if (g_menuOpen) MenuClose(); else MenuOpen(); return; }
+  // After closing, the game sees nothing until every button is released.
+  if (g_padSwallow && !g_menuOpen && buttons == 0 && lt < 30 && rt < 30 && abs(lx) < 8000 && abs(ly) < 8000) g_padSwallow = false;
+  if (!g_menuOpen) return;
+  enum { kUp, kDown, kLeft, kRight, kA, kB, kTabL, kTabR, kCount };
+  bool pad[kCount] = {(buttons & 1) || ly > 16000, (buttons & 2) || ly < -16000, (buttons & 4) || lx < -16000, (buttons & 8) || lx > 16000,
+                      (buttons & 0x1000) != 0, (buttons & 0x2000) != 0, (buttons & 0x0100) || lt > 120, (buttons & 0x0200) || rt > 120};
+  bool kb[kCount] = {key(VK_UP), key(VK_DOWN), key(VK_LEFT), key(VK_RIGHT), key(VK_RETURN), key(VK_ESCAPE), key(VK_PRIOR), key(VK_NEXT)};
+  static ULONGLONG next[kCount]; static bool was[kCount];
+  bool redraw = false;
+  for (int i = 0; i < kCount; i++) {
+    bool down = pad[i] || kb[i];
+    if (pad[i]) g_menuKeys = false; else if (kb[i]) g_menuKeys = true;
+    bool press = false;
+    if (down && !was[i]) { press = true; next[i] = now + 400; }
+    else if (down && i <= kRight && now >= next[i]) { press = true; next[i] = now + 150; }  // repeat after a short hold
+    was[i] = down;
+    if (!press) continue;
+    std::unique_lock<std::mutex> l(g_menuMu);
+    int n = (int)g_tabs[g_tab].rows.size();
+    switch (i) {
+      case kUp: g_row = (g_row + n - 1) % n; break;
+      case kDown: g_row = (g_row + 1) % n; break;
+      case kLeft: MenuChange(-1, false); break;
+      case kRight: MenuChange(1, false); break;
+      case kA: if (MenuChange(0, true)) { l.unlock(); MenuClose(); return; } break;
+      case kB: l.unlock(); MenuClose(); if (kb[kB]) g_keysSwallow = true; return;
+      case kTabL: g_tab = (g_tab + (int)g_tabs.size() - 1) % (int)g_tabs.size(); g_row = 0; break;
+      case kTabR: g_tab = (g_tab + 1) % (int)g_tabs.size(); g_row = 0; break;
+    }
+    redraw = true;
+  }
+  if (redraw && g_menuOpen) { std::lock_guard<std::mutex> l(g_menuMu); MenuDraw(); }
+}
+static DWORD WINAPI MenuThread(void*) {
+  for (;;) { Sleep(16); if (g_vrOn && XrRunning()) PollMenu(); }
+}

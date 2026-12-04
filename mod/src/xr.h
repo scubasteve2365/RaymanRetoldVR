@@ -16,6 +16,12 @@ void XrSubmit(void* leftEye, void* rightEye);
 void XrSetScreen(float distance, float width);
 void XrRecenter();
 float XrScreenWidth();
+// Counts recenters (menu, start, the runtime's own): the eye cameras re-take their head origin when it changes.
+int XrRecenterCount();
+// Mod menu panel: RGBA pixels made on the CPU, shown on its own quad on top, fixed where it opened.
+void XrMenuShow(const uint32_t* rgba, int width, int height);
+void XrMenuHide();
+void XrSetMenuPlace(float distance, float width, float drop);
 float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();

@@ -77,6 +77,21 @@ static std::mutex g_viewLock;
 static XrView g_drawnViews[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
 static bool g_haveDrawn;
 static XrPosef g_screenPose{{0, 0, 0, 1}, {0, 0, -2.5f}};
+static float g_placeHead[3], g_placeYaw;
+static bool g_placed;
+static std::atomic<int> g_recenterCount{0};  // counts every recenter (menu, start, runtime); main.cpp re-takes its head origin on change
+
+// Mod menu: a picture made on the CPU (main.cpp), on its own quad, fixed in the room where it opened.
+static std::mutex g_menuLock;
+static std::vector<uint32_t> g_menuPixels;
+static int g_menuW, g_menuH;
+static std::atomic<bool> g_menuVisible{false}, g_menuDirty{false}, g_menuPlaced{false};
+static XrSwapchain g_menuChain = XR_NULL_HANDLE;
+static std::vector<XrSwapchainImageD3D12KHR> g_menuImages;
+static int g_menuChainW, g_menuChainH;
+static ID3D12Resource* g_menuUpload;
+static XrPosef g_menuPose{{0, 0, 0, 1}, {0, 0, -1}};
+static std::atomic<float> g_menuDist{1.2f}, g_menuWidth{1.1f}, g_menuDrop{0.15f};
 
 // Copy work, one allocator and list per swapchain image slot, guarded by a fence.
 static ID3D12CommandAllocator* g_alloc[3];
@@ -252,7 +267,107 @@ bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiForma
 
 bool XrRunning() { return g_running.load(); }
 double XrDisplayHz() { int64_t p = g_periodNs.load(); return p > 0 ? 1e9 / (double)p : 0; }
-void XrSetScreen(float distance, float width) { g_screenDist = distance; g_screenWidth = width; g_recenter = true; }
+void XrSetScreen(float distance, float width) {
+  g_screenDist = distance; g_screenWidth = width;
+  if (!g_placed) { g_recenter = true; return; }
+  // Same head point and facing as the last placement: only the distance and size change.
+  g_screenPose.position = {g_placeHead[0] - sinf(g_placeYaw) * distance, g_placeHead[1], g_placeHead[2] - cosf(g_placeYaw) * distance};
+}
+int XrRecenterCount() { return g_recenterCount.load(); }
+void XrSetMenuPlace(float distance, float width, float drop) { g_menuDist = distance; g_menuWidth = width; g_menuDrop = drop; g_menuPlaced = false; }
+void XrMenuShow(const uint32_t* rgba, int width, int height) {
+  {
+    std::lock_guard<std::mutex> l(g_menuLock);
+    g_menuPixels.assign(rgba, rgba + (size_t)width * height);
+    g_menuW = width; g_menuH = height;
+  }
+  g_menuDirty = true;
+  if (!g_menuVisible.exchange(true)) g_menuPlaced = false;
+}
+void XrMenuHide() { g_menuVisible = false; }
+
+static void MenuPlace(XrTime t) {
+  XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+  if (XR_FAILED(p_xrLocateSpace(g_view, g_local, t, &loc)) || !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return;
+  const XrQuaternionf& q = loc.pose.orientation;
+  float fx = -(2 * (q.x * q.z + q.w * q.y)), fz = -(1 - 2 * (q.x * q.x + q.y * q.y));
+  float len = sqrtf(fx * fx + fz * fz);
+  if (len < 1e-4f) return;
+  fx /= len; fz /= len;
+  float yaw = atan2f(-fx, -fz), d = g_menuDist;
+  g_menuPose.position = {loc.pose.position.x + fx * d, loc.pose.position.y - g_menuDrop, loc.pose.position.z + fz * d};
+  g_menuPose.orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)};
+  g_menuPlaced = true;
+}
+
+// Records the menu picture's upload into list (only when it changed) and fills the layer. False when no menu shows.
+static bool MenuRecord(ID3D12GraphicsCommandList* list, XrTime t, XrCompositionLayerQuad* out) {
+  int w, h;
+  { std::lock_guard<std::mutex> l(g_menuLock); w = g_menuW; h = g_menuH; }
+  if (!w || !h) return false;
+  if (!g_menuChain) {
+    XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sc.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    sc.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; sc.sampleCount = 1; sc.width = w; sc.height = h; sc.faceCount = 1; sc.arraySize = 1; sc.mipCount = 1;
+    XrResult r = p_xrCreateSwapchain(g_sess, &sc, &g_menuChain);
+    if (XR_FAILED(r)) { Log("MENU swapchain failed %d", (int)r); g_menuChain = XR_NULL_HANDLE; g_menuVisible = false; return false; }
+    uint32_t n = 0;
+    p_xrEnumerateSwapchainImages(g_menuChain, 0, &n, nullptr);
+    g_menuImages.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+    p_xrEnumerateSwapchainImages(g_menuChain, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(g_menuImages.data()));
+    g_menuChainW = w; g_menuChainH = h;
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+    D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = (UINT64)w * h * 4; rd.Height = 1;
+    rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_menuUpload)))) {
+      Log("MENU upload buffer failed"); g_menuVisible = false; return false;
+    }
+    Log("MENU panel swapchain %dx%d", w, h);
+    g_menuDirty = true;
+  }
+  if (w != g_menuChainW || h != g_menuChainH) return false;  // fixed panel size for the session
+  if (!g_menuPlaced) MenuPlace(t);
+  if (g_menuDirty.exchange(false)) {
+    // A new image only when the menu changed.
+    void* mapped = nullptr;
+    if (SUCCEEDED(g_menuUpload->Map(0, nullptr, &mapped))) {
+      std::lock_guard<std::mutex> l(g_menuLock);
+      memcpy(mapped, g_menuPixels.data(), g_menuPixels.size() * 4);
+      g_menuUpload->Unmap(0, nullptr);
+    }
+    uint32_t idx = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    p_xrAcquireSwapchainImage(g_menuChain, &ai, &idx);
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+    p_xrWaitSwapchainImage(g_menuChain, &wi);
+    ID3D12Resource* dst = g_menuImages[idx].texture;
+    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = dst;
+    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    list->ResourceBarrier(1, &b);
+    D3D12_TEXTURE_COPY_LOCATION d{}, s{};
+    d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    s.pResource = g_menuUpload; s.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    s.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    s.PlacedFootprint.Footprint.Width = w; s.PlacedFootprint.Footprint.Height = h; s.PlacedFootprint.Footprint.Depth = 1;
+    s.PlacedFootprint.Footprint.RowPitch = w * 4;
+    list->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
+    std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+    list->ResourceBarrier(1, &b);
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    p_xrReleaseSwapchainImage(g_menuChain, &ri);
+  }
+  *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+  out->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+  out->space = g_local;
+  out->eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+  out->subImage.swapchain = g_menuChain;
+  out->subImage.imageRect = {{0, 0}, {w, h}};
+  out->pose = g_menuPose;
+  float mw = g_menuWidth;
+  out->size = {mw, mw * h / (float)w};
+  return true;
+}
 void XrRecenter() { g_recenter = true; }
 float XrScreenWidth() { return g_screenWidth; }
 float XrScreenDist() { return g_screenDist; }
@@ -268,10 +383,14 @@ static void PlaceScreen(XrTime t) {
   if (len < 1e-4f) return;
   fx /= len; fz /= len;
   float yaw = atan2f(-fx, -fz);
+  g_placeHead[0] = loc.pose.position.x; g_placeHead[1] = loc.pose.position.y; g_placeHead[2] = loc.pose.position.z;
+  g_placeYaw = yaw; g_placed = true;
   float d = g_screenDist;
   g_screenPose.position = {loc.pose.position.x + fx * d, loc.pose.position.y, loc.pose.position.z + fz * d};
   g_screenPose.orientation = {0, sinf(yaw / 2), 0, cosf(yaw / 2)};
   g_recenter = false;
+  g_menuPlaced = false;
+  ++g_recenterCount;
   Log("XR screen placed %.2f m ahead, yaw %.1f deg", d, yaw * 57.2958f);
 }
 
@@ -315,6 +434,8 @@ void XrSubmit(void* leftEye, void* rightEye) {
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     list->ResourceBarrier(1, &b);
   }
+  XrCompositionLayerQuad menuLayer;
+  bool menuOn = g_menuVisible && MenuRecord(list, t, &menuLayer);
   list->Close();
   ID3D12CommandList* lists[] = {list};
   g_queue->ExecuteCommandLists(1, lists);
@@ -326,7 +447,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   }
   // One quad per eye, same place, each seen by one eye only: a stereo screen in the room.
   XrCompositionLayerQuad quad[2];
-  const XrCompositionLayerBaseHeader* layers[2];
+  const XrCompositionLayerBaseHeader* layers[3];
   float width = g_screenWidth;
   for (int e = 0; e < 2; e++) {
     quad[e] = {XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -361,6 +482,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   ei.displayTime = t;
   ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
   ei.layerCount = useProj ? 1 : 2;
+  if (menuOn) layers[ei.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menuLayer);  // last, so on top
   ei.layers = layers;
   XrResult r = p_xrEndFrame(g_sess, &ei);
   g_frameOpen = false;

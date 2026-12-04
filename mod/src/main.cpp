@@ -31,6 +31,8 @@
 #include <vector>
 #include <atomic>
 #include <mutex>
+#include <algorithm>
+#include <MinHook.h>
 #include "capture.h"
 #include "xr.h"
 
@@ -39,7 +41,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 1 groundwork E autostart (2026-12-03)";
+static const char* kBuild = "build 1 menu A (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -141,6 +143,8 @@ static std::atomic<int> g_camOverride{2};   // 1: eyes from the headset (lab), 2
 static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
 static bool g_vrStarted;
 static DWORD WINAPI VrStartThread(void*);
+static std::atomic<bool> g_menuOpen{false};  // mod menu (menu.inc)
+static std::atomic<uint32_t> g_padCalls{0}, g_padBlocked{0}, g_rawKeys{0}, g_rawBlocked{0};
 static void HeadForFrame();  // lab: RigB's null headset runs at 144, so pace the game as if the headset ran at this rate
 
 // ---------------- pokes ----------------
@@ -246,6 +250,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
       Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
       XrStats();
+      Log("INPUT pad reads %u (blocked %u), raw keys %u (blocked %u), menu %s", g_padCalls.load(), g_padBlocked.load(), g_rawKeys.load(), g_rawBlocked.load(), g_menuOpen.load() ? "open" : "closed");
     }
     int mode = s.modeSeen;
     s = TickStats(); s.t0 = now.QuadPart; s.last = now.QuadPart; s.modeSeen = mode;
@@ -324,6 +329,9 @@ static void QRot(const float q[4], const float v[3], float out[3]) {
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
   if (!g_headValid) return;
+  static int seenRecenter = -1;
+  int rc = XrRecenterCount();
+  if (rc != seenRecenter) { seenRecenter = rc; g_recenterHead = 1; }
   if (g_recenterHead.exchange(0)) {
     for (int i = 0; i < 3; i++) g_origin[i] = (g_headPose[0][4 + i] + g_headPose[1][4 + i]) * 0.5f;
     float f[3], fw[3] = {0, 0, -1}; QRot(g_headPose[0], fw, f);
@@ -424,6 +432,8 @@ static void StageEye(int eye, uint8_t* rec) {
   g_camSetOffset(rec, off);
 }
 
+#include "menu.inc"
+
 static void* __fastcall ViewDataHook(void* view, void* rec, void* out) {
   int eye = t_eye;
   if (eye >= 0) {
@@ -448,6 +458,9 @@ static DWORD WINAPI VrStartThread(void*) {
   if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
   std::wstring dir(g_gameDir.begin(), g_gameDir.end());
   if (!XrInit(dir.c_str())) { Log("VR OpenXR not available, flat game continues"); return 0; }
+  ResolutionApplyAtStart();
+  if (g_set.resPct < 100) Sleep(1500);  // let the game remake its buffers at the new size first
+  SettingsApply();
   g_vrOn = 1;
   CaptureEyes(true, SubmitEyes);
   int w = 0, h = 0, f = 0;
@@ -479,6 +492,11 @@ static void HandleCommand(const std::string& line) {
   else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
   else if (c == "screen") { float dd = 2.5f, ww = 3.2f; sscanf(line.c_str(), "%*s %f %f", &dd, &ww); XrSetScreen(dd, ww); Log("CMD screen %.2f m away, %.2f m wide", dd, ww); }
   else if (c == "recenter") { XrRecenter(); g_recenterHead = 1; Log("CMD recenter"); }
+  else if (c == "menu") { if (a == "off") MenuClose(); else MenuOpen(); }
+  else if (c == "menusnap") {  // lab: save the menu picture as a BMP in the snaps folder
+    std::lock_guard<std::mutex> l(g_menuMu); MenuDraw();
+    std::string p = "C:/VRLab/evidence/RaymanRetoldVR/snaps/" + (a.empty() ? std::string("menu") : a) + ".bmp";
+    MenuSaveBmp(p); Log("CMD menu picture -> %s", p.c_str()); }
   else if (c == "depth") { g_depth = (float)atof(arg); Log("CMD stage depth %.2f", (float)g_depth); }
   else if (c == "planed") { g_planeD = (float)atof(arg); Log("CMD stage plane distance %.2f (0 = auto, last auto %.2f)", (float)g_planeD, g_lastPlaneD); }
   else if (c == "offsign") { int sx = -1, sy = -1; sscanf(line.c_str(), "%*s %d %d", &sx, &sy); g_offSignX = sx < 0 ? -1 : 1; g_offSignY = sy < 0 ? -1 : 1; Log("CMD offset signs %d %d", (int)g_offSignX, (int)g_offSignY); }
@@ -647,6 +665,9 @@ static DWORD WINAPI StartThread(void*) {
     } else Log("HOOK eye camera hooks not installed: a signature is missing");
   }
   CaptureStart();
+  SettingsLoad();
+  InstallInputHooks();
+  CreateThread(nullptr, 0, MenuThread, nullptr, 0, nullptr);
   CreateThread(nullptr, 0, CommandThread, nullptr, 0, nullptr);
   return 0;
 }
