@@ -207,7 +207,8 @@ void* HudLastTex(int* w, int* h, int* fmt) {
 
 // eye 1 left, 2 right. inPlay: the game is in a play state with the 3D world shown (the HUD would ride on the head).
 // Returns 0 skip the drawer, 1 draw it as the game does, 2 draw it (redirected; call HudLeave after).
-int HudEnter(int eye, bool inPlay, const char* which) {
+int HudEnter(int eye, bool on3D, bool playState, const char* which) {
+  bool inPlay = on3D;
   t_inDrawer = true; t_omsets = t_draws = t_swaps = 0;
   if (g_seqFrames.load() > 0) SeqMark(eye == 1 ? (which[0] == 'H' ? "HUD L" : "menus L") : (which[0] == 'H' ? "HUD R" : "menus R"));
   int probe = g_probe.load() > 0 ? g_probe-- : 0;
@@ -216,9 +217,11 @@ int HudEnter(int eye, bool inPlay, const char* which) {
     if (known) { D3D12_RESOURCE_DESC d = ri.res->GetDesc(); Log("HUDPROBE %s eye %d play %d thread %lu list %p bound %u: %p %llux%u res f%d view f%d ds %d", which, eye, inPlay, GetCurrentThreadId(), t_bound.cl, t_bound.n, ri.res, d.Width, d.Height, (int)d.Format, (int)ri.fmt, t_bound.hasDs); }
     else Log("HUDPROBE %s eye %d play %d thread %lu list %p bound %u: handle %llx not known", which, eye, inPlay, GetCurrentThreadId(), t_bound.cl, t_bound.n, (unsigned long long)(t_bound.n ? t_bound.rt[0].ptr : 0));
   }
-  if (eye == 1) g_playNow = inPlay && g_mode && g_hooked;
-  if (!inPlay) return 1;                 // menus, or the HUD set to follow the head: as the game draws it
-  if (!g_mode || !g_hooked) return 0;    // HUD hidden in the 3D world
+  bool hide = playState && !g_mode;      // Hidden: no HUD while playing; menus, loading and videos still on the panel
+  if (eye == 1) g_playNow = on3D && !hide && g_hooked;
+  if (!on3D) return 1;                   // flat screen, or the HUD set to follow the head: as the game draws it
+  if (hide) return 0;
+  if (!g_hooked) return 1;
   if (eye != 1) return 0;  // the right eye draws no UI; the left eye's UI target is swapped for the HUD texture (HookOMSet)
   if (which[0] == 'm') t_watchUi = true;
   return 1;

@@ -11,7 +11,7 @@
 struct Settings {
   float stageDist = 2.5f;    // m: the fixed screen for menus and videos (and the lab stage)
   float stageWidth = 2.3f;   // m: about 50 degrees wide at 2.5 m, so all four edges are in view
-  int screenMode = 0;        // 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world, 2 Screen
+  int screenMode = 1;        // 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world (default, Steve 2026-12-05: the UI goes on its panel), 2 Screen
   float depth = 1.0f;        // x eye offsets
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int resPct = 100;          // eye resolution, % of the headset's own (OpenXR recommended) pixel count per side; next launch
@@ -53,7 +53,7 @@ static void SettingsApply() {
   g_panelMode = g_set.screenMode;
   g_hud3d = g_set.hud3d == 2;
   HudSetMode(g_set.hud3d == 0);
-  XrSetUiPanel(g_set.hud3d == 0, 0, g_set.hudSize);
+  XrSetUiPanel(g_set.hud3d != 2, 0, g_set.hudSize);
   g_depth = g_set.depth;
   g_worldScale = 100.f / g_set.worldSize;
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
@@ -216,15 +216,15 @@ static std::string RowHelp(int id) {
       return b;
     }
     case rSnapshot: return "Saves what each eye sees two seconds after you press A (the menu closes first), so you can show me a problem. The pictures go to the vrlab_snaps folder in the game folder.";
-    case rReset: return "Puts every setting in this menu back to its default: game picture Auto, HUD on its panel in 3D at 100%, world size 25%, screen 2.30 m wide at 2.50 m, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rReset: return "Puts every setting in this menu back to its default: game picture 3D world, HUD on its panel in 3D at 100%, world size 25%, screen 2.30 m wide at 2.50 m, resolution 100%, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the screen is from you. The screen shows the game's picture flat, fixed in the room, when Game picture is Screen.";
     case rStageWidth: return "How wide the screen is. At the default you can see all four edges; bigger fills more of your view.";
-    case rScreenMode: return "Auto: you play in the game's 3D world, and the game's menus, pause screen, loading screens and videos go on a flat screen fixed in front of you. 3D world: always the 3D world. Screen: always the flat screen. Recenter moves the screen in front of you.";
+    case rScreenMode: return "3D world: always the 3D world; the game's HUD, menus, pause screen, loading screens and videos show on a flat panel fixed in front of you. Auto: the whole picture switches to a flat screen in menus, loading and videos. Screen: always the flat screen. Recenter moves the panel and screen in front of you.";
     case rDepth:
       snprintf(b, sizeof b, "How strong the 3D is. 0%% is flat, 100%% is natural for the stage size. Lower it if far scenery is hard to focus on. Now %d%%.", (int)lroundf(g_set.depth * 100));
       return b;
-    case rHud3d: return "Where the game's HUD goes while you play in the 3D world. Panel: on its own flat panel fixed in the room, where the screen is (Recenter moves it in front of you). Hidden: no HUD. In your view: drawn in each eye, so it follows your head. Menus, pause and videos always show on the fixed screen.";
+    case rHud3d: return "Where the game's HUD goes while you play in the 3D world. Panel: on its own flat panel fixed in the room, where the screen is (Recenter moves it in front of you). Hidden: no HUD while you play; menus, pause and videos still show on the panel. In your view: everything the game draws flat is drawn in each eye, so it follows your head.";
     case rHudSize: return "How wide the HUD panel is, compared with the screen (View tab). The HUD sits at the panel's corners, so bigger spreads it wider.";
     case rMenuDist: return "How far this menu opens from you. It stays where it opened until you close it.";
     case rMenuWidth: return "How wide this menu is.";
