@@ -274,6 +274,9 @@ static void UpdateAuto() {
   g_videoQuiet = vf > 0 ? 0 : std::min(g_videoQuiet + 1, 1000);
   bool video = g_videoQuiet < 36;  // a video frame uploaded in about the last half second
   const StateDef* d = StateByIndex(st);
+  // Measured 2026-12-05: in play (state Default) a WebM widget of the HUD uploads frames all the time (the animated
+  // portrait), so a playing video only counts outside Default; full-screen videos run in their own states (LoadingSequence).
+  if (d && d->rva == 0x87CA6E8) video = false;
   int want = video ? 1 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
   g_stateScreen = want;
   if (st != g_stateLast) { g_stateLast = st; Log("STATE gameplay state %d %s", st, d ? d->name : "(unknown)"); }
@@ -329,7 +332,13 @@ static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void
   if (UiSkip(g_uiSkipHud, eye) || UiHide3D()) return;
   g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
 }
-static void __fastcall HookWebm(void* impl) { ++g_videoFrames; g_origWebm(impl); }
+static std::atomic<void*> g_webmLast{nullptr};
+static std::atomic<int> g_webmWidgets{0}, g_webmUploads{0};
+static void __fastcall HookWebm(void* impl) {
+  ++g_videoFrames; ++g_webmUploads;
+  if (g_webmLast.exchange(impl) != impl) ++g_webmWidgets;  // changes of uploader: about 0 with one widget, high with several
+  g_origWebm(impl);
+}
 
 static std::atomic<int> g_submitOn{1};  // lab: 0 skips the copy to the headset (eyes still copied out)
 static int64_t g_modTicks, g_autoTicks;                // the mod's own time in FrameHook, this tick window
@@ -406,6 +415,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
           s.frames ? g_modTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0, subN ? subMs / subN : 0, subN ? waitMs / subN : 0, subN,
           s.frames ? el * 1000.0 / s.frames : 0);
       g_modTicks = 0;
+      { int up = g_webmUploads.exchange(0), sw = g_webmWidgets.exchange(0); if (up) Log("VIDEO WebM frame uploads %d, uploader changes %d (2 s)", up, sw); }
       LogGameSettingsIfChanged();
     }
     if (g_vrOn) {

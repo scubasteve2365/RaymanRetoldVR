@@ -207,3 +207,29 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 **VR-unfriendly effects** written off at VR start (FX log line): motion blur byte 0x8CA69C0, chromatic aberration byte 0x8455FC8, bloom dword 0x8455F90, ambient occlusion byte 0x848AFF9. SSR: global not resolved. Film grain: not an engine setting. Whether writing the globals takes effect without the callbacks: not verified.
 
 **RigA build 4 run** (16:56, Pimax, SteamVR 2.19.6, rec 4056x3528, eyes 5040x2835): about 39 fps, fpsVR GPU 35.3 ms and CPU 27.1 ms average; at the snapshot the frame rate was 24. GAMESET on RigA: upscaler quality 5 (RigB 2), motion blur 1, chromatic aberration 1, bloom 3, vignette 1, vsync 1. Log `evidence\RaymanRetoldVR\2026-12-04\riga_20261204_165604_RaymanRetoldVR.log`, fpsVR `History_1796402931`.
+
+## Build 6 findings (2026-12-05, buildid 26720422, RigB, SteamVR null headset)
+
+**The mod's own cost** (MODCOST lines, 2 s windows; PresentMon has no permission on RigB, so the game frame time from the TICK line is the measure). Log `evidence\RaymanRetoldVR\2026-12-05` session 01:34 to 01:35, first level of the prologue, picture forced to 3D world (`picture 1`).
+
+| Test | Rate | Game frame | xrEndFrame | Mod time on the game thread |
+|---|---|---|---|---|
+| Uncapped (144 Hz null headset), end frame on the Present thread | 76 fps | 13.16 ms | 6.75 ms (blocks the game) | 6.9 ms |
+| Uncapped, end frame on the XR worker (`endworker 1`) | 76 fps | 13.21 ms | 7.04 ms (on the worker) | 0.16 ms |
+| Uncapped, eyes not copied to the headset (`eyecopy 0`) | 80 fps | 12.50 ms | none | 0.09 ms |
+| 72 Hz (`fakehz 72`), either thread | 72.00 fps, speed 1.0000 | 13.89 ms | 0.42 to 0.49 ms | 0.08 ms |
+
+- xrEndFrame's 6 to 7 ms is SteamVR waiting for the GPU when the GPU is already full. It overlaps the game's own GPU wait: moving it to the worker thread did not change the game frame (title: 11.57 vs 11.60 ms; play: 13.16 vs 13.21 ms). At 72 Hz with headroom it is 0.45 ms. Kept on the worker anyway (default `endworker 1`), it can only help on a CPU-bound PC.
+- The eye copy to the headset costs about 0.7 ms of GPU in play (12.50 vs 13.21 ms) and 1.0 ms on the title. CPU side: acquire 0.03, copy record 0.02, release 0.01 ms.
+- UpdateAuto (gameplay state read) was 0.29 ms per frame on the title: now read every 6th frame, 0.04 ms.
+- Conclusion for Steve's "rough performance": the mod is not the cost. RigA build 5 ran upscaler quality 5 (RigB runs 2, Balanced) at 5040x2835 per eye: the GPU (fpsVR 16.2 ms average) is over the 13.9 ms budget of 72 Hz. Recommend Upscaler quality Balanced (or Performance) first.
+
+**Gameplay states live** (STATE lines): title start-up Loading, title MainMenu (12), Start: Default (0), Loading (1), LoadingSequence (19) for the intro video and the slap prompt, then Default (0) in play, PauseMenu (16) on Start, back to Default. All as HOOK_MAP section 8.
+
+**WebM in play**: Auto stayed on Screen in play because a WebM UI widget uploads frames all the time in Default (the animated Rayman portrait in the HUD is the likely one, not verified). Fix: a playing video counts only outside Default. Diagnostic line `VIDEO WebM frame uploads N, uploader changes M (2 s)` added; not yet seen live.
+
+**UI target probe** (`uitarget 1`, writing slot+0x3466E = 1 from the menu drawer): the slot's eye field reads 1 then 2 per pair (confirms the call-parity eye rule), but the title text stayed in both eyes (`snaps\ut_cmp.png`): the target is chosen before the drawers run, so the write is too late there. Needs the write before Gfx_ViewHelper::RenderUI (0x40C1C90) picks the target, or a hook at the target select 0x4072770. Not pursued for build 6.
+
+**HUD in the 3D world, build 6**: both UI drawers are skipped while the picture is 3D world and the state is a play state (screen 0 in the table), unless the menu row "Game HUD in 3D" is Shown. Menus, pause, loading and videos go to the fixed screen by Auto. Not verified live yet (Steam stopped launching the game at 01:37, see below).
+
+**Launch notes**: the first launch after `steamvr_off` exited right after the EXE line twice (01:13, 01:21): the Ubisoft Connect start race that `tools\launch.py` already retries. Use launch.py. At 01:37 Steam stopped at "LaunchApp waiting for user response to ShowInterstitials" with no window shown, and the Steam window does not open (steam://open/main does nothing). Not restarted by the lab.
