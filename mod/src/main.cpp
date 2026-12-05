@@ -904,6 +904,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
   else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
   else if (c == "hudpanel") { int m = atoi(arg); HudSetMode(m); XrSetUiPanel(m ? 1 : 0, 0, 1.0f); }
+  else if (c == "hudclear") { HudClearAlpha((float)atof(arg)); }
+  else if (c == "hudconv") { HudConvertMode(atoi(arg)); }
   else if (c == "hudseq") { HudSeq(arg[0] ? atoi(arg) : 2); Log("CMD HUD sequence probe %s", arg); }
   else if (c == "hudprobe") { HudProbe(arg[0] ? atoi(arg) : 8); Log("CMD HUD probe %s", arg); }
   else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }

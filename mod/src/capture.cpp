@@ -100,6 +100,7 @@ static void UiCopy(ID3D12GraphicsCommandList* list) {
 void CaptureGrabUi(const wchar_t* path) { g_uiGrabPath = path; g_uiGrabReq = 1; }
 void CaptureSetUi(void* res, int state) { g_uiRes = (ID3D12Resource*)res; g_uiState = state; Log("UI panel source %p, state %d", res, state); }
 void* CaptureUiTex(int* w, int* h, int* fmt) {
+  if (void* t = HudLastTex(w, h, fmt)) return t;  // the game's HUD (hud.cpp): panel size, read straight from the HUD texture
   if (!g_uiRes.load() || !g_uiTex || !HudFresh()) return nullptr;
   D3D12_RESOURCE_DESC d = g_uiTex->GetDesc(); *w = (int)d.Width; *h = (int)d.Height; *fmt = (int)d.Format; return g_uiTex;
 }

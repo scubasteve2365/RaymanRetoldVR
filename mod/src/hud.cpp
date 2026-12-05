@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <MinHook.h>
+#include <cstring>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
@@ -45,13 +46,17 @@ static thread_local Bound t_saved;
 
 static std::atomic<int> g_mode{0};      // 0 off, 1 HUD on the panel
 static std::atomic<int> g_probe{0};     // drawer calls left to log
-static ID3D12Resource* g_tex;
+// Two HUD textures, one per frame in turn: the panel copy reads last frame's while the game draws the next into the other.
+static ID3D12Resource* g_texs[2];
 static ID3D12DescriptorHeap* g_heap;
-static D3D12_CPU_DESCRIPTOR_HANDLE g_texRtv;
+static D3D12_CPU_DESCRIPTOR_HANDLE g_rtvs[2];
+static std::atomic<int> g_drawnIdx{0};
+static std::atomic<bool> g_cvFailedFinal{false};  // the panel pass could not be made: no panel
 static DXGI_FORMAT g_texFmt;
 static std::atomic<uint64_t> g_clearedAt{~0ull};
 static std::atomic<uint64_t> g_drawnAt{~0ull};
 static std::mutex g_texLock;
+float HudClearAlphaNow();
 // The game's per-eye output targets (several, one per frame in flight), learnt from the per-eye copies capture.cpp sees.
 // Measured 2026-12-05 (hudseq): per eye, on the render thread, the game binds the depth-of-field target (3068x1726 f63),
 // runs the menus drawer, binds that eye's own UI target (eye size, RGBA8, one per frame in flight), runs the HUD drawer;
@@ -119,9 +124,11 @@ static void STDMETHODCALLTYPE HookOMSet(ID3D12GraphicsCommandList* cl, UINT n, c
       }
       if (isUi && EnsureTex(rd, ri.fmt)) {
         uint64_t f = CapturePresentCount();
-        if (g_clearedAt.exchange(f) != f) { const float z[4] = {0, 0, 0, 0}; cl->ClearRenderTargetView(g_texRtv, z, 0, nullptr); }
+        int ti = (int)(f & 1);
+        if (g_clearedAt.exchange(f) != f) { const float z[4] = {0, 0, 0, HudClearAlphaNow()}; cl->ClearRenderTargetView(g_rtvs[ti], z, 0, nullptr); }
+        g_drawnIdx = ti;
         g_drawnAt = f; ++t_swaps;
-        g_origOMSet(cl, 1, &g_texRtv, FALSE, ds); done = true;
+        g_origOMSet(cl, 1, &g_rtvs[ti], FALSE, ds); done = true;
       }
     }
   }
@@ -165,29 +172,37 @@ bool HudFresh() { uint64_t d = g_drawnAt.load(), f = CapturePresentCount(); retu
 
 static bool EnsureTex(const D3D12_RESOURCE_DESC& like, DXGI_FORMAT fmt) {
   std::lock_guard<std::mutex> l(g_texLock);
-  if (g_tex) {
-    D3D12_RESOURCE_DESC o = g_tex->GetDesc();
+  if (g_texs[1]) {
+    D3D12_RESOURCE_DESC o = g_texs[0]->GetDesc();
     if (o.Width == like.Width && o.Height == like.Height && g_texFmt == fmt) return true;
-    return false;  // size change mid-run: keep the old one, logged by the caller
+    return false;  // size change mid-run: keep the old ones, logged by the caller
   }
   auto* dev = (ID3D12Device*)CaptureGameDevice();
   if (!dev) return false;
   if (!g_heap) {
-    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 1;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 2;
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_heap)))) { Log("HUD no RTV heap"); return false; }
-    g_texRtv = g_heap->GetCPUDescriptorHandleForHeapStart();
+    g_rtvs[0] = g_rtvs[1] = g_heap->GetCPUDescriptorHandleForHeapStart();
+    g_rtvs[1].ptr += dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
   }
   D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
   D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = like.Width; d.Height = like.Height;
   d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = fmt; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-  D3D12_CLEAR_VALUE cv{}; cv.Format = fmt;
-  if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv, IID_PPV_ARGS(&g_tex)))) { Log("HUD could not make the HUD texture %llux%u f%d", like.Width, like.Height, (int)fmt); return false; }
-  D3D12_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = fmt; rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-  g_origCreateRtv(dev, g_tex, &rv, g_texRtv);
+  D3D12_CLEAR_VALUE cv{}; cv.Format = fmt; cv.Color[3] = 1.0f;
+  for (int i = 0; i < 2; i++) {
+    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_RENDER_TARGET, &cv, IID_PPV_ARGS(&g_texs[i])))) { Log("HUD could not make the HUD textures %llux%u f%d", like.Width, like.Height, (int)fmt); return false; }
+    D3D12_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = fmt; rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+    g_origCreateRtv(dev, g_texs[i], &rv, g_rtvs[i]);
+  }
   g_texFmt = fmt;
-  CaptureSetUi(g_tex, (int)D3D12_RESOURCE_STATE_RENDER_TARGET);
-  Log("HUD own HUD texture %llux%u format %d", like.Width, like.Height, (int)fmt);
+  Log("HUD own HUD textures 2 x %llux%u format %d", like.Width, like.Height, (int)fmt);
   return true;
+}
+// The HUD texture the game finished last (RENDER_TARGET state), for the panel copy on the XR thread.
+void* HudLastTex(int* w, int* h, int* fmt) {
+  if (!g_texs[1] || !HudFresh() || g_cvFailedFinal) return nullptr;
+  ID3D12Resource* t = g_texs[g_drawnIdx.load()];
+  D3D12_RESOURCE_DESC d = t->GetDesc(); *w = (int)d.Width / 2; *h = (int)d.Height / 2; *fmt = (int)d.Format; return t;
 }
 
 // eye 1 left, 2 right. inPlay: the game is in a play state with the 3D world shown (the HUD would ride on the head).
@@ -218,4 +233,103 @@ void HudLeave(int how, const char* which) {
   static std::atomic<int> told{0};
   if ((how == 2 && told++ < 4) || g_probe.load() > 0) Log("HUD %s drawer done (%s): %d target binds, %d draws, %d swapped", which, how == 2 ? "on the panel" : how == 1 ? "normal" : "skipped", t_omsets, t_draws, t_swaps);
   t_inDrawer = false;
+}
+
+// ---- alpha for the headset ----
+// The game keeps the UI target's alpha as how much of the picture shows through (cleared to 1, each UI draw multiplies
+// it down), and joins it as picture * alpha + UI. OpenXR wants coverage, so the copy to the panel's swapchain image is
+// a small full-screen draw: colour as it is (already premultiplied), alpha = 1 - alpha.
+#include <d3dcompiler.h>
+static std::atomic<float> g_clearAlpha{1.0f};
+static std::atomic<int> g_convert{1};
+void HudClearAlpha(float a) { g_clearAlpha = a; Log("HUD clear alpha %.2f", a); }
+void HudConvertMode(int on) { g_convert = on; Log("HUD alpha conversion %d", on); }
+float HudClearAlphaNow() { return g_clearAlpha; }
+static ID3D12RootSignature* g_cvRoot;
+static ID3D12PipelineState* g_cvPso;
+static DXGI_FORMAT g_cvFmt;
+static ID3D12DescriptorHeap *g_cvSrvHeap, *g_cvRtvHeap;
+static UINT g_cvRtvStep;
+static bool g_cvFailed;
+static const char* kCvSrc =
+    "Texture2D<float4> t : register(t0);\n"
+    "cbuffer k : register(b0) { uint invert; };\n"
+    "float4 vs(uint i : SV_VertexID) : SV_Position { float2 p = float2((i << 1) & 2, i & 2); return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
+    "float3 lin(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\n"
+    "float4 ps(float4 p : SV_Position) : SV_Target { int2 q = int2(p.xy) * 2;\n"
+    "  float4 c = (t.Load(int3(q, 0)) + t.Load(int3(q + int2(1, 0), 0)) + t.Load(int3(q + int2(0, 1), 0)) + t.Load(int3(q + int2(1, 1), 0))) * 0.25;\n"
+    "  return float4(SRGB ? lin(c.rgb) : c.rgb, invert ? 1 - c.a : c.a); }\n";
+static bool CvSetup(ID3D12Device* dev, DXGI_FORMAT fmt) {
+  if (g_cvPso && g_cvFmt == fmt) return true;
+  if (g_cvFailed) return false;
+  g_cvFailed = true;
+  HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+  auto compile = dc ? (decltype(&D3DCompile))GetProcAddress(dc, "D3DCompile") : nullptr;
+  if (!compile) { Log("HUD no d3dcompiler_47"); return false; }
+  ID3DBlob *vs = nullptr, *ps = nullptr, *err = nullptr;
+  // An sRGB render target encodes on write: decode first so the panel gets the game's own bytes.
+  bool srgb = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  D3D_SHADER_MACRO mac[] = {{"SRGB", srgb ? "1" : "0"}, {nullptr, nullptr}};
+  if (FAILED(compile(kCvSrc, strlen(kCvSrc), "hud", mac, nullptr, "vs", "vs_5_0", 0, 0, &vs, &err)) ||
+      FAILED(compile(kCvSrc, strlen(kCvSrc), "hud", mac, nullptr, "ps", "ps_5_0", 0, 0, &ps, &err))) {
+    Log("HUD shader compile failed %s", err ? (const char*)err->GetBufferPointer() : ""); return false;
+  }
+  D3D12_DESCRIPTOR_RANGE rg{}; rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 1;
+  D3D12_ROOT_PARAMETER rp{}; rp.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rp.DescriptorTable.NumDescriptorRanges = 1;
+  rp.DescriptorTable.pDescriptorRanges = &rg; rp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+  D3D12_ROOT_PARAMETER rps[2] = {rp, {}};
+  rps[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rps[1].Constants.Num32BitValues = 1; rps[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+  D3D12_ROOT_SIGNATURE_DESC rd{}; rd.NumParameters = 2; rd.pParameters = rps;
+  ID3DBlob* rs = nullptr;
+  using SerFn = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);
+  auto ser = (SerFn)GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
+  if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &rs, &err)) ||
+      FAILED(dev->CreateRootSignature(0, rs->GetBufferPointer(), rs->GetBufferSize(), IID_PPV_ARGS(&g_cvRoot)))) { Log("HUD root signature failed"); return false; }
+  D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+  pd.pRootSignature = g_cvRoot;
+  pd.VS = {vs->GetBufferPointer(), vs->GetBufferSize()}; pd.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+  pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+  pd.SampleMask = 0xFFFFFFFF;
+  pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE; pd.RasterizerState.DepthClipEnable = TRUE;
+  pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  pd.NumRenderTargets = 1; pd.RTVFormats[0] = fmt; pd.SampleDesc.Count = 1;
+  if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_cvPso)))) { Log("HUD pipeline failed (format %d)", (int)fmt); return false; }
+  D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 1; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+  if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_cvSrvHeap)))) return false;
+  hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 8; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+  if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_cvRtvHeap)))) return false;
+  g_cvRtvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  g_cvFmt = fmt; g_cvFailed = false;
+  Log("HUD alpha conversion pass ready (format %d)", (int)fmt);
+  return true;
+}
+// src: the HUD texture the game finished last (RENDER_TARGET), dst: the panel's swapchain image at half its size
+// (RENDER_TARGET), on the XR thread's own list. Each panel pixel is the average of 2x2 HUD pixels.
+bool HudConvert(void* listv, void* srcv, void* dstv, int imageIndex, int w, int h, int fmt) {
+  if (imageIndex < 0 || imageIndex >= 8) return false;
+  auto* list = (ID3D12GraphicsCommandList*)listv; auto* src = (ID3D12Resource*)srcv; auto* dst = (ID3D12Resource*)dstv;
+  auto* dev = (ID3D12Device*)CaptureGameDevice();
+  if (!dev || !CvSetup(dev, (DXGI_FORMAT)fmt)) { g_cvFailedFinal = true; return false; }
+  D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = src->GetDesc().Format; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
+  dev->CreateShaderResourceView(src, &sv, g_cvSrvHeap->GetCPUDescriptorHandleForHeapStart());
+  D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_cvRtvHeap->GetCPUDescriptorHandleForHeapStart(); rtv.ptr += (SIZE_T)imageIndex * g_cvRtvStep;
+  D3D12_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = (DXGI_FORMAT)fmt; rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+  if (g_origCreateRtv) g_origCreateRtv(dev, dst, &rv, rtv); else dev->CreateRenderTargetView(dst, &rv, rtv);
+  D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = src; b.Transition.Subresource = 0;
+  b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  list->ResourceBarrier(1, &b);
+  list->SetGraphicsRootSignature(g_cvRoot);
+  list->SetPipelineState(g_cvPso);
+  list->SetDescriptorHeaps(1, &g_cvSrvHeap);
+  list->SetGraphicsRootDescriptorTable(0, g_cvSrvHeap->GetGPUDescriptorHandleForHeapStart());
+  list->SetGraphicsRoot32BitConstant(1, g_convert.load() ? 1u : 0u, 0);
+  D3D12_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1}; D3D12_RECT sc{0, 0, w, h};
+  list->RSSetViewports(1, &vp); list->RSSetScissorRects(1, &sc);
+  if (g_origOMSet) g_origOMSet(list, 1, &rtv, FALSE, nullptr); else list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+  list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  if (g_origDraw) g_origDraw(list, 3, 1, 0, 0); else list->DrawInstanced(3, 1, 0, 0);
+  std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+  list->ResourceBarrier(1, &b);
+  return true;
 }

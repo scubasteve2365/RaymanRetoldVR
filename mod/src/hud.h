@@ -11,3 +11,8 @@ int HudEnter(int eye, bool inPlay, const char* which);
 void HudLeave(int how, const char* which);
 void HudSeq(int frames);  // probe: log every render target bind and its draws for n frames
 bool HudFresh();  // the HUD texture was drawn in the last two frames
+void HudClearAlpha(float a);   // lab: alpha the HUD texture is cleared to each frame (1, as the game's own UI target)
+void HudConvertMode(int on);    // lab: 0 copies the HUD to the panel as it is, 1 turns the game's see-through alpha into coverage
+// Draws src (the HUD texture, RENDER_TARGET) into the panel's swapchain image dst (RENDER_TARGET, half size), alpha = 1 - alpha.
+bool HudConvert(void* list, void* src, void* dst, int imageIndex, int w, int h, int fmt);
+void* HudLastTex(int* w, int* h, int* fmt);  // the HUD texture drawn last (RENDER_TARGET state); w, h give the panel size

@@ -21,6 +21,7 @@
 #include "capture.h"
 #include <openxr/openxr_platform.h>
 #include "xr.h"
+#include "hud.h"
 
 extern void Log(const char* fmt, ...);
 
@@ -406,6 +407,12 @@ static bool UiRecord(ID3D12GraphicsCommandList* list, XrCompositionLayerQuad* ou
   int w = 0, h = 0, fmt = 0;
   ID3D12Resource* src = (ID3D12Resource*)CaptureUiTex(&w, &h, &fmt);
   if (!src || g_uiFail > 3) return false;
+  // OpenXR runtimes offer the sRGB formats (SteamVR refused RGBA8 UNORM, -26); the bytes pass through as for the eyes.
+  if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM) fmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  else if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM) fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+  // OpenXR runtimes offer the sRGB formats (SteamVR refused RGBA8 UNORM, -26); the bytes pass through as for the eyes.
+  if (fmt == DXGI_FORMAT_R8G8B8A8_UNORM) fmt = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  else if (fmt == DXGI_FORMAT_B8G8R8A8_UNORM) fmt = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
   if (g_uiChain && (w != g_uiChainW || h != g_uiChainH || fmt != g_uiChainFmt)) { p_xrDestroySwapchain(g_uiChain); g_uiChain = XR_NULL_HANDLE; }
   if (!g_uiChain) {
     XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -426,6 +433,7 @@ static bool UiRecord(ID3D12GraphicsCommandList* list, XrCompositionLayerQuad* ou
   XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
   p_xrWaitSwapchainImage(g_uiChain, &wi);
   ID3D12Resource* dst = g_uiImages[idx].texture;
+  if (!HudConvert(list, src, dst, (int)idx, w, h, fmt)) {  // the game's HUD alpha turned into coverage (hud.cpp), else a plain copy
   D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = dst;
   b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
   b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -436,6 +444,7 @@ static bool UiRecord(ID3D12GraphicsCommandList* list, XrCompositionLayerQuad* ou
   list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
   std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
   list->ResourceBarrier(1, &b);
+  }
   XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
   p_xrReleaseSwapchainImage(g_uiChain, &ri);
   *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};
