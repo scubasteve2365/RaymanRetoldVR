@@ -209,6 +209,103 @@ static void LogState(uint8_t* app) {
         *(float*)(fw + 0xD8), *(float*)(fw + 0xDC));
 }
 
+
+// ---------------- gameplay state (HOOK_MAP section 8): which screen the game is on ----------------
+// GameplayState singleton component: comp+0x28 is the current state index. Indexes are given out by name at start-up,
+// so each state's index is read from its global + 8. Static addresses, trusted only when the section 8 signatures
+// sit at their map addresses (checked at start).
+static bool g_stateOk;
+struct StateDef { const char* name; uint32_t rva; int screen; };  // screen: 1 = flat screen in Auto, 0 = 3D world
+static const StateDef kStates[] = {
+  {"Default", 0x87CA6E8, 0}, {"Loading", 0x8D1CED8, 1}, {"Sequence", 0x8D1CEF8, 0}, {"CinematicSequence", 0x8D1CCB0, 0},
+  {"LevelSequence", 0x8D1CF08, 0}, {"ProgressionExecution", 0x8D1CF18, 1}, {"QuickNavigation", 0x8D1CF78, 1}, {"Shop", 0x8D1CF88, 1},
+  {"GenericNoInput", 0x8D1CF68, 0}, {"GenericUI", 0x8D1CF98, 1}, {"GenericUIandPause", 0x8D1CEB8, 1}, {"Popup", 0x8D1CFA8, 1},
+  {"MainMenu", 0x8D1CFB8, 1}, {"PostLoading", 0x8D1CF28, 0}, {"PortalAnimation", 0x8D1CFC8, 0}, {"NPCInteraction", 0x8D1CFD8, 0},
+  {"PauseMenu", 0x8D1CCA0, 1}, {"8bitMenu", 0x8D1CF38, 1}, {"IntraLevelTransition", 0x8D1CF48, 0}, {"LoadingSequence", 0x8D1CF58, 1},
+  {"LoadingRequested", 0x8D1CFE8, 1}};
+static bool Readable(const void* p, size_t n) {
+  if (!p || (uintptr_t)p < 0x10000) return false;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+  return (uint8_t*)p + n <= (uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+}
+// Returns the current state index, or -1 when it cannot be read (before the world exists).
+static int ReadGameplayState() {
+  if (!g_stateOk) return -1;
+  uint8_t* P = *(uint8_t**)(g_base + 0x8A385B0);
+  if (!Readable(P + 0xA8, 8)) return -1;
+  uint8_t* M = *(uint8_t**)(P + 0xA8);
+  if (!Readable(M, 16)) return -1;
+  uint32_t key = *(uint32_t*)(g_base + 0x87CA6BC);
+  if (key == 0xFFFFFFFF) return -1;
+  uint32_t n = *(uint32_t*)(M + 0x0C);
+  uint8_t* entries = *(uint8_t**)M;
+  if (!n || n > 100000 || !Readable(entries, (size_t)n * 24 + n * 4 + (2 * n - 1) * 4)) return -1;
+  uint32_t* next = (uint32_t*)(entries + (size_t)n * 24);
+  uint32_t* buckets = next + n;
+  uint64_t p = (uint64_t)key * 0x9E3779B97F4A7C19ull;
+  uint32_t hsh = (uint32_t)(p >> 32) ^ (uint32_t)p;
+  uint32_t idx = buckets[hsh % (2 * n - 1)];
+  for (int guard = 0; guard < 64 && idx < n; guard++) {
+    if (*(uint32_t*)(entries + (size_t)idx * 24) == key) {
+      uint8_t* comp = *(uint8_t**)(entries + (size_t)idx * 24 + 8);
+      if (!Readable(comp + 0x28, 4)) return -1;
+      return *(int32_t*)(comp + 0x28);
+    }
+    idx = next[idx];
+  }
+  return -1;
+}
+static const StateDef* StateByIndex(int idx) {
+  if (idx < 0) return nullptr;
+  for (auto& s : kStates) if (*(int32_t*)(g_base + s.rva + 8) == idx) return &s;
+  return nullptr;
+}
+static std::atomic<int> g_videoFrames{0};   // WebM frame uploads, counted by the hook below
+static int g_stateLast = -2, g_videoQuiet = 1000;
+// Every frame while VR is on: sets g_panelAuto from the gameplay state and whether a video is playing.
+static void UpdateAuto() {
+  int st = ReadGameplayState();
+  int vf = g_videoFrames.exchange(0);
+  g_videoQuiet = vf > 0 ? 0 : std::min(g_videoQuiet + 1, 1000);
+  bool video = g_videoQuiet < 36;  // a video frame uploaded in about the last half second
+  const StateDef* d = StateByIndex(st);
+  int want = video ? 1 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
+  if (st != g_stateLast) { g_stateLast = st; Log("STATE gameplay state %d %s", st, d ? d->name : "(unknown)"); }
+  static int lastWant = -1; static bool lastVideo;
+  if (want != lastWant || video != lastVideo) { lastWant = want; lastVideo = video; Log("AUTO picture %s (state %s, video %s)", want ? "Screen" : "3D world", d ? d->name : "unknown", video ? "playing" : "no"); }
+  g_panelAuto = want;
+}
+
+// ---------------- 2D UI drawers (HOOK_MAP section 8) ----------------
+// Gfx_UINodeRenderer::Internal::OnDrawUI (menus, title text, videos) and SB::OnDrawUI (the game's HUD) run once per eye
+// inside Gfx_ViewHelper::RenderUI. Lab: skip them per eye to see what each draws.
+using DrawUiFn = void(__fastcall*)(void*, void*, void*, void*, void*, void*);
+static DrawUiFn g_origOnDrawUI, g_origSbDrawUI;
+using WebmFn = void(__fastcall*)(void*);
+static WebmFn g_origWebm;
+static std::atomic<int> g_uiSkipMenu{0}, g_uiSkipHud{0};  // 0 draw, 1 skip left, 2 skip right, 3 skip both eyes, 4 skip always
+static std::atomic<int> g_uiLog{0};
+static int UiEye(void* a1, void* a2) {
+  void* args[2] = {a1, a2};
+  for (void* a : args) if (Readable((uint8_t*)a + 0x1AF0, 4)) { int e = *(int*)((uint8_t*)a + 0x1AF0); if (e >= 0 && e <= 2) return e; }
+  return -1;
+}
+static bool UiSkip(int mode, int eye) { return mode == 4 || (mode == 3 && eye > 0) || (mode == 1 && eye == 1) || (mode == 2 && eye == 2); }
+static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+  int eye = UiEye(a1, a2);
+  if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
+  if (UiSkip(g_uiSkipMenu, eye)) return;
+  g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
+}
+static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+  int eye = UiEye(a1, a2);
+  if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
+  if (UiSkip(g_uiSkipHud, eye)) return;
+  g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
+}
+static void __fastcall HookWebm(void* impl) { ++g_videoFrames; g_origWebm(impl); }
+
 static std::atomic<int> g_submitOn{1};  // lab: 0 skips the copy to the headset (eyes still copied out)
 static int64_t g_modTicks;                // the mod's own time in FrameHook, this tick window
 static void LogGameSettingsIfChanged();
@@ -223,6 +320,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
   }
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
+  if (g_vrOn) UpdateAuto();
   if (g_vrOn) {
     int pm = g_panelMode, want = pm == 2 ? 1 : pm == 1 ? 0 : (int)g_panelAuto;
     if (want != g_panelNow) {
@@ -685,6 +783,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uikill") { CaptureUiKill(atoi(arg)); Log("CMD ui kill %d", atoi(arg)); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
+  else if (c == "uiskip") { int a1 = 0, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_uiSkipMenu = a1; g_uiSkipHud = b1; Log("CMD skip UI: menus/video %d, HUD %d (0 draw, 1 left, 2 right, 3 both eyes, 4 always)", a1, b1); }
+  else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
   else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
   else if (c == "eyecopy") { CaptureEyes(atoi(arg) != 0, SubmitEyes); }
   else if (c == "fxoff") { EffectsOff(); }
@@ -841,6 +941,22 @@ static DWORD WINAPI StartThread(void*) {
       Log("HOOK eye setup call %s (-> exe+%X), view data call %s (-> exe+%X)", a ? "in place" : "FAILED", o1 ? (unsigned)((uint8_t*)o1 - g_base) : 0,
           b ? "in place" : "FAILED", o2 ? (unsigned)((uint8_t*)o2 - g_base) : 0);
     } else Log("HOOK eye camera hooks not installed: a signature is missing");
+  }
+  {
+    Sig sMap{"GPSTATE_MAP_GETTER", "48 8B 05 ?? ?? ?? ?? 48 8B 80 A8 00 00 00 C3", 0x3279200};
+    Sig sCur{"GPSTATE_IS_CURRENT", "E8 ?? ?? ?? ?? 48 89 C1 44 8B 05 ?? ?? ?? ?? 48 BA 19 7C 4A 7F B9 79 37 9E 49 0F AF D0 48 89 D0 48 C1 E8 20 31 D0 44 8B 49 0C 46 8D 14 4D FF FF FF FF 31 D2 41 F7 F2 48 8B 01 4B 8D 0C 49 48 8D 0C C8 4E 8D 0C 89 41 8B 14 91 4C 8D 0C 52 46 3B 04 C8 74 10 0F 1F 00 8B 14 91 4C 8D 0C 52 46 3B 04 C8 75 F3 48 63 CA 48 8D 0C 49 48 8B 44 C8 08 8B 40 28 3B 46 08 0F 94 C3", 0x1CFF5F9};
+    Sig sDef{"GPSTATE_IS_DEFAULT", "E8 ?? ?? ?? ?? 8B 40 08 3B 05 ?? ?? ?? ?? 0F 94 C0 48 83 C4 28 C3", 0x43BA409};
+    uint8_t* a = FindOnce(sMap); uint8_t* b = FindOnce(sCur); uint8_t* c = FindOnce(sDef);
+    g_stateOk = a && b && c && RipTarget(a + 3, a + 7) == g_base + 0x8A385B0 && RipTarget(b + 11, b + 15) == g_base + 0x87CA6BC && RipTarget(c + 10, c + 14) == g_base + 0x87CA6F0;
+    Log("STATE gameplay state reader %s", g_stateOk ? "on (globals as in HOOK_MAP section 8)" : "OFF (a signature or global moved)");
+    MH_Initialize();  // CaptureStart calls it again; the second call only says already initialized
+    Sig sUi{"UI_ONDRAWUI_ENTRY_AREA", "48 89 D9 31 D2 E8 ?? ?? ?? ?? 44 8B B7 70 03 00 00 4D 85 F6 74 2C", 0x3FB9216};
+    Sig sSb{"SB_ONDRAWUI_BODY", "8B 84 87 C4 FC 00 00 48 8B 8F B0 FC 00 00 48 69 C0 D0 B6 04 00 48 01 C1 48 81 C1 78 45 03 00 E8 ?? ?? ?? ?? 44 8B 63 10 41 83 FC FF", 0xC76764};
+    Sig sWb{"WEBM_UPDATE_FRAME", "80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32", 0x4130A36};
+    uint8_t* u = FindOnce(sUi); uint8_t* s = FindOnce(sSb); uint8_t* w = FindOnce(sWb);
+    if (u && u - g_base == 0x3FB9216) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (s && s - g_base == 0xC76764) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (w && w - g_base == 0x4130A36) { void* f = g_base + 0x4130990; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookWebm, (void**)&g_origWebm); Log("HOOK video frame upload exe+4130990: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
   }
   CaptureStart();
   SettingsLoad();

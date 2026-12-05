@@ -11,7 +11,7 @@
 struct Settings {
   float stageDist = 2.5f;    // m: the fixed screen for menus and videos (and the lab stage)
   float stageWidth = 2.3f;   // m: about 50 degrees wide at 2.5 m, so all four edges are in view
-  int screenMode = 2;        // 0 Auto, 1 World, 2 Screen (build 5: Screen until Auto can tell menus from play)
+  int screenMode = 0;        // 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world, 2 Screen
   float depth = 1.0f;        // x eye offsets
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int resPct = 100;          // eye resolution, % of the headset's own (OpenXR recommended) pixel count per side; next launch
@@ -28,7 +28,7 @@ static void SettingsLoad() {
   Settings d;
   g_set.stageDist = IniF("ScreenDistance", d.stageDist);
   g_set.stageWidth = IniF("ScreenWidth", d.stageWidth);
-  g_set.screenMode = std::max(0, std::min(2, (int)IniF("ScreenMode", (float)d.screenMode)));
+  g_set.screenMode = std::max(0, std::min(2, (int)IniF("GamePicture", (float)d.screenMode)));
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution", (float)d.resPct))));
@@ -39,7 +39,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("ScreenMode", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
   IniW("Resolution", (float)g_set.resPct);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
@@ -210,7 +210,7 @@ static std::string RowHelp(int id) {
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the screen is from you. The screen shows the game's picture flat, fixed in the room, when Game picture is Screen.";
     case rStageWidth: return "How wide the screen is. At the default you can see all four edges; bigger fills more of your view.";
-    case rScreenMode: return "3D world: you stand in the game's world in 3D. Screen: the game's picture on a flat screen fixed in front of you, so its menus, videos and settings are easy to use. Recenter moves the screen in front of you. Use Screen to change the game's own settings, then switch back.";
+    case rScreenMode: return "Auto: you play in the game's 3D world, and the game's menus, pause screen, loading screens and videos go on a flat screen fixed in front of you. 3D world: always the 3D world. Screen: always the flat screen. Recenter moves the screen in front of you.";
     case rDepth:
       snprintf(b, sizeof b, "How strong the 3D is. 0%% is flat, 100%% is natural for the stage size. Lower it if far scenery is hard to focus on. Now %d%%.", (int)lroundf(g_set.depth * 100));
       return b;
@@ -344,7 +344,7 @@ static bool MenuChange(int dir, bool select) {
       case rStageWidth: step(g_set.stageWidth, 0.05f, 0.6f, 4.0f); break;
       case rDepth: step(g_set.depth, 0.1f, 0.0f, 3.0f); break;
       case rWorldSize: step(g_set.worldSize, 5.0f, 5.0f, 100.0f); break;
-      case rScreenMode: g_set.screenMode = g_set.screenMode == 1 ? 2 : 1; break;
+      case rScreenMode: g_set.screenMode = (g_set.screenMode + 1) % 3; break;
       case rMenuDist: step(g_set.menuDist, 0.05f, 0.4f, 3.0f); break;
       case rMenuWidth: step(g_set.menuWidth, 0.05f, 0.5f, 2.5f); break;
       case rMenuDrop: step(g_set.menuDrop, 0.05f, -0.5f, 0.8f); break;
