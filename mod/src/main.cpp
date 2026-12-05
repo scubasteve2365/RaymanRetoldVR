@@ -148,6 +148,7 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 // 2026-12-04, STANDARDS.md "Phase 1: build 1" item 12). Both eyes from the game's own camera with no eye distance.
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
+static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
 static std::atomic<int> g_hud3d{0};       // 0: the game's HUD is hidden while you play in the 3D world (it would follow your head), 1: shown
 static std::atomic<int> g_stateScreen{1}; // the current gameplay state is a menu, loading or video state (from the table below)   // what Auto picks now (1 = screen), set by the detector
 static std::atomic<int> g_panelNow{0};    // this frame
@@ -402,6 +403,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       else if (g_savedEyeDist >= 0) { *g_eyeDist = g_savedEyeDist; g_savedEyeDist = -1; }
     }
   }
+  ++g_gameFrameNo;
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
   if (g_focusSleepOff && app) app[0x64B] = 0;
   if (g_focusKeep && g_vrOn && app) app[0x64A] = 1;
@@ -636,6 +638,11 @@ static void LogRecord(const char* tag, int eye, const uint8_t* r) {
       *(float*)(r + 0xF8), *(float*)(r + 0xFC), *(float*)(r + 0x100), *(float*)(r + 0x104), *(float*)(r + 0x108), *(float*)(r + 0x10C));
 }
 
+// Lab pose-lag test (posetest d mode): extra world yaw on the head, +d (mode 1), -d (mode 2) or alternating each game
+// frame (mode 3). Each eye picture is then compared with the pose the runtime was told for it.
+static std::atomic<float> g_poseTestDeg{0};
+static std::atomic<int> g_poseTestMode{0}, g_poseTestLog{0};
+static std::atomic<int> g_drawnSign{0};
 static void OverrideEye(int eye, uint8_t* rec) {
   int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
   if (v < 0 || v > 1 || !g_headValid) return;
@@ -649,7 +656,31 @@ static void OverrideEye(int eye, uint8_t* rec) {
   float d[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
   float p[3] = {cy * d[0] + sy * d[2], d[1], -sy * d[0] + cy * d[2]};
   float qy[4] = {0, sinf(-g_originYaw / 2), 0, cosf(-g_originYaw / 2)};
+  float qtest[4];
   const float* q = g_headPose[v];
+  if (g_poseTestMode) {
+    int md = g_poseTestMode, pitch = md >= 4;  // 4, 5, 6: as 1, 2, 3 but pitch (about the head's right axis)
+    if (pitch) md -= 3;
+    int sgn = md == 1 ? 1 : md == 2 ? -1 : ((g_gameFrameNo.load() & 1) ? 1 : -1);
+    float h = sgn * g_poseTestDeg * 0.0087266f;  // half angle in radians
+    float qa[4] = {0, sinf(h), 0, cosf(h)};      // world yaw first: qa * q
+    if (pitch) {                                 // q * rotX: pitch in the head's own frame
+      float qx[4] = {sinf(h), 0, 0, cosf(h)};
+      qa[0] = q[3] * qx[0] + q[0] * qx[3] + q[1] * qx[2] - q[2] * qx[1];
+      qa[1] = q[3] * qx[1] - q[0] * qx[2] + q[1] * qx[3] + q[2] * qx[0];
+      qa[2] = q[3] * qx[2] + q[0] * qx[1] - q[1] * qx[0] + q[2] * qx[3];
+      qa[3] = q[3] * qx[3] - q[0] * qx[0] - q[1] * qx[1] - q[2] * qx[2];
+      for (int i = 0; i < 4; i++) qtest[i] = qa[i];
+      q = qtest; qa[0] = qa[1] = qa[2] = 0; qa[3] = 1;  // the product below then leaves it as is
+    }
+    float qq[4] = {q[0], q[1], q[2], q[3]}; q = qq;
+    qtest[0] = qa[3] * q[0] + qa[0] * q[3] + qa[1] * q[2] - qa[2] * q[1];
+    qtest[1] = qa[3] * q[1] - qa[0] * q[2] + qa[1] * q[3] + qa[2] * q[0];
+    qtest[2] = qa[3] * q[2] + qa[0] * q[1] - qa[1] * q[0] + qa[2] * q[3];
+    qtest[3] = qa[3] * q[3] - qa[0] * q[0] - qa[1] * q[1] - qa[2] * q[2];
+    q = qtest;
+    if (v == 1) g_drawnSign = sgn;
+  }
   // q' = qy * q
   float qr[4] = {qy[3] * q[0] + qy[0] * q[3] + qy[1] * q[2] - qy[2] * q[1],
                  qy[3] * q[1] - qy[0] * q[2] + qy[1] * q[3] + qy[2] * q[0],
@@ -785,7 +816,10 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 }
 
 // ---------------- VR start ----------------
-static void SubmitEyes(void* l, void* r) { if (g_submitOn) XrSubmit(l, r); }
+static void SubmitEyes(void* l, void* r) {
+  if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u", (int)g_drawnSign, g_gameFrameNo.load()); }
+  if (g_submitOn) XrSubmit(l, r);
+}
 static DWORD WINAPI VrStartThread(void*) {
   for (int i = 0; i < 600 && !CaptureReady(); i++) Sleep(100);
   if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
@@ -861,6 +895,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uigrab") { std::string p = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (a.empty() ? std::string("ui") : a) + ".bmp"; std::wstring w(p.begin(), p.end()); CaptureGrabUi(w.c_str()); Log("CMD grab the UI copy -> %s", p.c_str()); }
   else if (c == "uislotfind") { unsigned off = 0x375C0; int dep = 2, span = 0x200; sscanf(line.c_str(), "%*s %x %d %x", &off, &dep, &span); g_findSpan = span; g_slotFindDepth = dep; g_slotFindOff = (int)off; }
   else if (c == "clearlog") { CaptureClearLog(arg[0] ? atoi(arg) : 1); }
+  else if (c == "posetest") { float d = 0; int md = 0, lg = 8; sscanf(line.c_str(), "%*s %f %d %d", &d, &md, &lg); g_poseTestDeg = d; g_poseTestMode = md; g_poseTestLog = lg; Log("CMD pose test %.1f deg mode %d", d, md); }
   else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
   else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
   else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
