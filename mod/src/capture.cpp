@@ -171,6 +171,8 @@ static void STDMETHODCALLTYPE HookCreateRtv(ID3D12Device* d, ID3D12Resource* r, 
   g_origCreateRtv(d, r, v, h);
   std::lock_guard<std::mutex> l(g_rtvLock); g_rtvMap[h.ptr] = r;
 }
+static std::atomic<int> g_uiKill{0};  // probe: 1 = binds of an eye-sized RGBA8 target get no render target (does the HUD vanish?)
+void CaptureUiKill(int v) { g_uiKill = v; }
 static void STDMETHODCALLTYPE HookOMSet(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* rt, BOOL single, const D3D12_CPU_DESCRIPTOR_HANDLE* ds) {
   g_origOMSet(cl, n, rt, single, ds);
   if (g_rtFrames.load() <= 0) return;
@@ -182,6 +184,19 @@ static void STDMETHODCALLTYPE HookOMSet(ID3D12GraphicsCommandList* cl, UINT n, c
   if (!v.empty() && v.back().res == r && v.back().n == n) return;
   v.push_back({r, n, 0});
 }
+using BeginRpFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList4*, UINT, const D3D12_RENDER_PASS_RENDER_TARGET_DESC*, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC*, D3D12_RENDER_PASS_FLAGS);
+static BeginRpFn g_origBeginRp;
+static void STDMETHODCALLTYPE HookBeginRp(ID3D12GraphicsCommandList4* cl4, UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* ds, D3D12_RENDER_PASS_FLAGS f) {
+  g_origBeginRp(cl4, n, rt, ds, f);
+  if (g_rtFrames.load() <= 0) return;
+  auto* cl = reinterpret_cast<ID3D12GraphicsCommandList*>(cl4);
+  ID3D12Resource* r = nullptr;
+  std::lock_guard<std::mutex> l(g_rtvLock);
+  if (n && rt) { auto it = g_rtvMap.find(rt[0].cpuDescriptor.ptr); if (it != g_rtvMap.end()) r = it->second; }
+  auto& v = g_rtSeq[cl];
+  if (v.empty()) g_rtOrder.push_back(cl);
+  v.push_back({r, n + 100, 0});  // n + 100 marks a render pass
+}
 static void RtDraw(ID3D12GraphicsCommandList* cl) {
   if (g_rtFrames.load() <= 0) return;
   std::lock_guard<std::mutex> l(g_rtvLock);
@@ -189,6 +204,9 @@ static void RtDraw(ID3D12GraphicsCommandList* cl) {
   if (it != g_rtSeq.end() && !it->second.empty()) it->second.back().draws++;
 }
 static void STDMETHODCALLTYPE HookDraw(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c2, UINT d) { g_origDraw(cl, a, b, c2, d); RtDraw(cl); }
+using ExecIndFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
+static ExecIndFn g_origExecInd;
+static void STDMETHODCALLTYPE HookExecInd(ID3D12GraphicsCommandList* cl, ID3D12CommandSignature* sig, UINT n, ID3D12Resource* a, UINT64 b, ID3D12Resource* c2, UINT64 d) { g_origExecInd(cl, sig, n, a, b, c2, d); RtDraw(cl); }
 static void STDMETHODCALLTYPE HookDrawIdx(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c2, INT d, UINT e) { g_origDrawIdx(cl, a, b, c2, d, e); RtDraw(cl); }
 static void RtFrameEnd() {
   if (g_rtFrames.load() <= 0) return;
@@ -197,7 +215,6 @@ static void RtFrameEnd() {
   for (auto* cl : g_rtOrder) {
     std::string s; char b[160];
     for (auto& sg : g_rtSeq[cl]) {
-      if (!sg.draws) continue;
       if (sg.res) { D3D12_RESOURCE_DESC d = sg.res->GetDesc(); snprintf(b, sizeof b, " [%p %llux%u f%d x%u: %d]", (void*)sg.res, d.Width, d.Height, (int)d.Format, sg.n, sg.draws); }
       else snprintf(b, sizeof b, " [? x%u: %d]", sg.n, sg.draws);
       s += b;
@@ -409,13 +426,18 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(lv[16], reinterpret_cast<void*>(&HookCopyRegion), reinterpret_cast<void**>(&g_origCopyRegion));
       MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
       Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
+      // Render target probe hooks (rtlog) are off: two runs with them ended in a GPU reset and a silent exit (2026-12-04).
+      if (false) {
       MH_CreateHook(lv[46], reinterpret_cast<void*>(&HookOMSet), reinterpret_cast<void**>(&g_origOMSet));
       MH_CreateHook(lv[12], reinterpret_cast<void*>(&HookDraw), reinterpret_cast<void**>(&g_origDraw));
       MH_CreateHook(lv[13], reinterpret_cast<void*>(&HookDrawIdx), reinterpret_cast<void**>(&g_origDrawIdx));
+      MH_CreateHook(lv[59], reinterpret_cast<void*>(&HookExecInd), reinterpret_cast<void**>(&g_origExecInd)); Log("D3D probe ExecuteIndirect %s", MH_StatusToString(MH_EnableHook(lv[59])));
+      MH_CreateHook(lv[68], reinterpret_cast<void*>(&HookBeginRp), reinterpret_cast<void**>(&g_origBeginRp)); Log("D3D probe BeginRenderPass %s", MH_StatusToString(MH_EnableHook(lv[68])));
       void** dv = *reinterpret_cast<void***>(dev);
       MH_CreateHook(dv[20], reinterpret_cast<void*>(&HookCreateRtv), reinterpret_cast<void**>(&g_origCreateRtv));
       Log("D3D probe hooks OMSetRenderTargets %s Draw %s DrawIndexed %s CreateRenderTargetView %s", MH_StatusToString(MH_EnableHook(lv[46])),
           MH_StatusToString(MH_EnableHook(lv[12])), MH_StatusToString(MH_EnableHook(lv[13])), MH_StatusToString(MH_EnableHook(dv[20])));
+      }
       cl->Release(); al->Release();
     } else Log("D3D no command list for copy hooks");
   }

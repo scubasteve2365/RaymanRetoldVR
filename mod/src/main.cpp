@@ -228,7 +228,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       Log("SCREEN %s (%s)", want ? "game picture on the fixed screen" : "full 3D world", pm == 0 ? "Auto" : pm == 1 ? "World" : "Screen");
     }
     if (g_eyeDist) {
-      if (want) { if (g_savedEyeDist < 0) g_savedEyeDist = *g_eyeDist; *g_eyeDist = 0; }
+      if (want) { if (g_savedEyeDist < 0) g_savedEyeDist = *g_eyeDist; *g_eyeDist = 0.0001f; }  // 0 made the game exit (a GPU reset once): 0.1 mm
       else if (g_savedEyeDist >= 0) { *g_eyeDist = g_savedEyeDist; g_savedEyeDist = -1; }
     }
   }
@@ -616,7 +616,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "camvr") { g_camOverride = atoi(arg); g_recenterHead = 1; XrRecenter(); XrSetProjection(g_camOverride == 1); Log("CMD eye cameras from the headset: %d", (int)g_camOverride); }
   else if (c == "clientsize") { int w = 0, hh = 0; sscanf(line.c_str(), "%*s %d %d", &w, &hh); ForceClientSize(GameWindow(), w, hh); ResolutionNudge(); }
   else if (c == "rtlog") { CaptureRtLog(atoi(arg) > 0 ? atoi(arg) : 1); Log("CMD render target log for %d frames", atoi(arg) > 0 ? atoi(arg) : 1); }
-  else if (c == "screen") { g_panelMode = atoi(arg); Log("CMD screen mode %d (0 Auto, 1 World, 2 Screen)", (int)g_panelMode); }
+  else if (c == "picture") { g_panelMode = atoi(arg); Log("CMD screen mode %d (0 Auto, 1 World, 2 Screen)", (int)g_panelMode); }
+  else if (c == "uikill") { CaptureUiKill(atoi(arg)); Log("CMD ui kill %d", atoi(arg)); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }

@@ -29,3 +29,4 @@ bool CaptureResizeNow();
 
 // Probe: log every command list's render targets and draws for this many frames.
 void CaptureRtLog(int frames);
+void CaptureUiKill(int v);
