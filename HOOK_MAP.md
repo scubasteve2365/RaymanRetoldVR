@@ -219,11 +219,152 @@ Related: the focus byte is updated in 0x2C98390, the sleep flag is set at 0x2CA6
 
 Not found: the gameplay pause on focus loss (a script event `Script/ITFSD/OnPauseRequest` exists, not traced), and the window and desktop size checks (options `xsize`, `ysize`, `lowres`, `windowed`, `borderlessfullscreen` and a minimum viewport height at 0x8A81C30 exist, not traced).
 
+## 8. Menu, pause and video state, and the 2D UI pass (added 2026-12-04)
+
+Second static pass, same exe (buildid 26720422, sha256 checked again). The game was not launched. "Proven" means proven by reading the code on disk; nothing in this section has been seen in a running game yet. All 34 new rows (21 signatures, 13 strings) matched exactly once on RigB on 2026-12-04, with a copy of sigcheck.py holding only these rows. Working files on RigB: `C:\VRLab\scratch\fable_ui_pass\` (FINDINGS.md, sigcheck_ui.py, state_list.py).
+
+Short answers:
+
+1. **Menus, pause and loading: one readable field.** The game keeps a "GameplayState" singleton component. Its field `myCurrentStateEnum` (component +0x28) is an index that names the screen the game is in: `Default` (normal play), `MainMenu`, `PauseMenu`, `Popup`, `Loading`, `CinematicSequence` and 15 more. The pause is a gameplay state, not a time scale change, which is why the tick could not tell.
+2. **Videos are UI.** Pre-rendered videos are WebM movies played as widgets inside the Snowdrop UI, so both eyes get the same picture. No global "video playing" flag was found. Use the gameplay state (which state the intro video uses must be logged once) or watch `Gfx_WebmMovieImpl::UpdateFrameTexture`.
+3. **The UI is drawn once per eye, straight into that eye's final picture, by one pass: `Gfx_ViewHelper::RenderUI` (0x40C1C90).** Its drawer loop runs both the Snowdrop UI (menus, title text, videos) and the game's HUD. Skipping the one call at 0x40C1EDC for an eye should remove all 2D UI from that eye. The place where the UI's target is chosen is the call at 0x40C1DA2.
+
+### Reading the gameplay state
+
+```
+P    = *(uint64*)(exe + 0x8A385B0)          // engine global, null before the world exists
+M    = *(uint64*)(P + 0xA8)                  // singleton component table (hash map)
+key  = *(uint32*)(exe + 0x87CA6BC)           // GameplayState component type id (-1 before start-up sets it)
+// hash map lookup, as the game does it (0x1CFF5F0, 0x43A9C40, 0x43BA390, 0x4388550):
+n       = *(uint32*)(M + 0x0C)               // entry count
+entries = *(uint64*)(M + 0x00)               // n entries of 24 bytes: +0 uint32 key, +8 uint64 value
+next    = entries + n*24                     // n uint32 "next" indexes
+buckets = next + n*4                         // (2n-1) uint32 bucket heads
+p   = (uint64)key * 0x9E3779B97F4A7C19
+h   = (uint32)(p >> 32) ^ (uint32)p
+idx = buckets[h % (2n-1)]
+while (entries[idx].key != key) idx = next[idx]   // the game has no "not found" exit: guard idx < n and add a loop limit
+comp = entries[idx].value                    // GameplayState component, 0x30 bytes
+current   = *(int32*)(comp + 0x28)           // myCurrentStateEnum index: the flag
+list      = *(uint64*)(comp + 0x10)          // active state list, 16-byte entries, index at +8
+listCount = *(uint32*)(comp + 0x18)
+```
+
+- Proven by GPSTATE_IS_CURRENT (function 0x1CFF5F0): `mov eax,[value+0x28]; cmp eax,[arg+8]; sete bl`.
+- comp+0x10 / +0x18 is searched by GPSTATE_IN_LIST (0x1CFF690). Assumed to be the stack of active states (for example PauseMenu on top of Default). Use it if `current` alone is not enough.
+- Component descriptor at 0x87CA6A8: size 0x30, type id at 0x87CA6BC, name "GameplayState", field "myCurrentStateEnum" of type `GPF_EPC_GameplayStateEnum` (registration at 0x1E395BA and 0x1E3BE01).
+- Read all of it with guarded reads (null and range checks) from the mod's own thread or the frame hook. No hook is needed.
+
+State values. Each state is a 16-byte global {registry pointer, int32 index at +8}. The index is given out by name at start-up, so **read the index at run time from global + 8, never hard-code it**. It is 0x7FFFFFFF until registered. The names are proven; the meanings are assumed from the names.
+
+| State name | Global | Meaning (assumed) | Suggested picture in VR |
+|---|---|---|---|
+| Default | 0x87CA6E8 | normal play | 3D world |
+| Loading | 0x8D1CED8 | loading | Screen |
+| Sequence | 0x8D1CEF8 | scripted sequence | check at run time |
+| CinematicSequence | 0x8D1CCB0 | cutscene | check at run time |
+| LevelSequence | 0x8D1CF08 | level intro or outro | check at run time |
+| ProgressionExecution | 0x8D1CF18 | unlock or progression screen | Screen |
+| QuickNavigation | 0x8D1CF78 | quick travel menu | Screen |
+| Shop | 0x8D1CF88 | shop | Screen |
+| GenericNoInput | 0x8D1CF68 | input blocked | check at run time |
+| GenericUI | 0x8D1CF98 | generic UI screen | Screen |
+| GenericUIandPause | 0x8D1CEB8 | UI screen with the game paused | Screen |
+| Popup | 0x8D1CFA8 | popup | Screen |
+| MainMenu | 0x8D1CFB8 | main menu (probably the title too) | Screen |
+| PostLoading | 0x8D1CF28 | after loading | check at run time |
+| PortalAnimation | 0x8D1CFC8 | painting or portal animation | check at run time |
+| NPCInteraction | 0x8D1CFD8 | talking to an NPC | check at run time |
+| PauseMenu | 0x8D1CCA0 | pause menu | Screen |
+| 8bitMenu | 0x8D1CF38 | 8-bit level menu | Screen |
+| IntraLevelTransition | 0x8D1CF48 | transition inside a level | check at run time |
+| LoadingSequence | 0x8D1CF58 | loading sequence (likely the intro video) | Screen |
+| LoadingRequested | 0x8D1CFE8 | loading about to start | Screen |
+
+Finding the globals by signature (so a patch does not break it):
+
+- Map global 0x8A385B0: GPSTATE_MAP_GETTER match is `48 8B 05 disp32`, disp at match+3.
+- Type id global 0x87CA6BC: GPSTATE_IS_CURRENT match+8 is `44 8B 05 disp32`, disp at match+11.
+- Default: GPSTATE_IS_DEFAULT match+8 is `cmp eax,[rip+disp]`, disp at match+10, target is Default+8 (0x87CA6F0).
+- The other 20: from the one code reference of the string "GameManager_Pause" (STR_GPSTATE_LIST_ANCHOR, 0x4431D1A). The first state block's `lea rsi,[rip+disp]` is at ref+0x3D, then one block every 0x56 bytes, 20 blocks. In each block `48 8D 35 disp32` gives the global and the `lea rdx,[rip+disp]` at block+0x16 gives the name string. Stop when the bytes are not `48 8D 35`. Match by name.
+
+Video: the UI node type table (0x3FA5E30) registers "bink video" and "webm video"; the game ships WebM (`Gfx_WebmMovieImpl`), no Bink library was found. `UpdateFrameTexture` (0x4130990, reached through the thunk 0x4161000 `mov rcx,[rdx]; jmp 0x4130990`) uploads a frame when impl+0x1A2 == 1. A cheap detector if the state is not enough: count calls to it, "video playing" = called within the last 0.5 s (that it runs every video frame is assumed). Start and stop is 0x412C7D0 (`dl` = 1 starts, 0 stops), impl at movie+0x38.
+
+### Where the UI is drawn, for one eye
+
+1. Eye loop 0x406AE80 (EYE_RENDER_JOB_CALLS): when the stereo mode (view+0x19F8) is not 0 it sets view+0x1AF0 = 1 and slot+0x4B5E0 = 1 and calls the view's render job (`[r14]->vfunc+8(r14, view)`), then sets both to 2 and calls it again, then back to 0. In mono it calls once with 0. So everything in the view render, UI included, runs once per eye. slot = `*(view+0xFCB0) + frameSlot*0x4B6D0`, frameSlot = `*(int*)(view + 0xFCC4 + tls[0x1B1]*4)` (tls = the per-thread block from `gs:[0x58]` indexed by the dword at exe+0x8D65780). Per-eye data = slot + eye*0x7570.
+2. Post effects: `Gfx_PostEffect::Render` (0x3BC21F0) calls `Gfx_PostEffectUI::RenderLate` (0x3C21340, the blur behind menus), then "Scene to UI upscale" (the scene scaled to the output size), then `ToneMapAndComposite` (0x3BCA1F0). The upscaler runs before this.
+3. **`Gfx_ViewHelper::RenderUI` (0x40C1C90)**, a job queued by the view render at 0x40BA157. It asks 0x4072770 for the target (call at 0x40C1DA2). That function returns: if slot+0x3466E == 1, a global target at `*(exe+0x8CAA180) + 0xD98`; else if the current eye (slot+0x4B5E0) is 2 and slot+0x170 is set, the right eye output at slot+0x160; else the eye output at slot+0x130. It binds the target (`ctx->vfunc+0x1A0`), calls every drawer on the view's list at view+0x160 (`call [rax+rbp+0x40]` at 0x40C1EDC), then unbinds.
+4. Drawers on view+0x160:
+   - `Gfx_UINodeRenderer::Internal::OnDrawUI` (0x3FB9170): Snowdrop UI, so menus, title text and videos. Two passes, "UI Normal" (`call rax` at 0x3FB93EC) and "UI Foreground" (`call rax` at 0x3FB946C). Registered by `Gfx_UINodeRenderer::AddView` (0x15E8A220, PROTECTED, never hook).
+   - `SB::OnDrawUI` (0xC76690): the game's own HUD drawers, up to 32, `call [rax+0x80]` at 0xC767BE. Registered by 0xCF71900 (PROTECTED).
+   - Other UI lists on the view, not needed for the skip: +0x158 OnDrawUIBlurMask (0x3FB9B10), +0x138 OnPreDrawPostFx (0x3FB8E90, "UI World Distortion"), +0x180 (0x3FB9870), +0xC8 (0x3FB8E50), +0x68 (0x3FBA060). `Gfx_ViewHelper::RenderUIEarly` (0x40C1620) calls +0x158 and, only when byte 0x845C63E == 1, also +0x160.
+
+Recommended hooks (all call sites in plain code):
+
+| Goal | Hook | Notes |
+|---|---|---|
+| Remove all UI from an eye | Skip `call [rax+rbp+0x40]` at 0x40C1EDC when that eye should have no UI | Covers menus, HUD and videos. The view is r15 there (`r15 = [r14+8]`). Eye = `*(int*)(slot+0x4B5E0)`: 1 left, 2 right, 0 mono. |
+| Snowdrop UI only | Skip `call rax` at 0x3FB93EC and 0x3FB946C | Keeps the pass setup, only the drawing goes. |
+| Game HUD only | Skip `call [rax+0x80]` at 0xC767BE | |
+| UI into the mod's own texture | Wrap the call at 0x40C1DA2 (to 0x4072770) and return the mod's target, or write slot+0x3466E = 1 each frame after OnPreDrawPostFx | The byte's meaning is assumed and only a write of 0 was found (0x3FBD179). Needs a probe. |
+| Engine's own "UI separate" path | With frame generation on, the engine renders "hudless" and "separated ui" pictures per view and tags them for Streamline | Lead only. Whether it exists per eye in stereo is not verified. |
+
+Why binding no target for eye-sized RGBA8 did not remove "Press any key": not settled by the code. RenderUI binds the eye's output through the engine's own context, and the D3D12 calls are made later. Candidates: the UI pass uses a different view of the same texture (for example sRGB, format 29) that the filter on format 28 missed; or the probe saw a different OMSetRenderTargets call than the one the UI draws under. Probe 3 below settles it.
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| GPSTATE_MAP_GETTER | Getter 0x3279200: returns `*(*(0x8A385B0)+0xA8)`, the singleton component table. Must-have. | 0x3279200 | `48 8B 05 ?? ?? ?? ?? 48 8B 80 A8 00 00 00 C3` | Callee of every gameplay-state check | Proven (static) |
+| GPSTATE_IS_CURRENT | "Is current gameplay state" (function 0x1CFF5F0): looks up the GameplayState component and compares comp+0x28 with the state's index. Must-have. | 0x1CFF5F9 | `E8 ?? ?? ?? ?? 48 89 C1 44 8B 05 ?? ?? ?? ?? 48 BA 19 7C 4A 7F B9 79 37 9E 49 0F AF D0 48 89 D0 48 C1 E8 20 31 D0 44 8B 49 0C 46 8D 14 4D FF FF FF FF 31 D2 41 F7 F2 48 8B 01 4B 8D 0C 49 48 8D 0C C8 4E 8D 0C 89 41 8B 14 91 4C 8D 0C 52 46 3B 04 C8 74 10 0F 1F 00 8B 14 91 4C 8D 0C 52 46 3B 04 C8 75 F3 48 63 CA 48 8D 0C 49 48 8B 44 C8 08 8B 40 28 3B 46 08 0F 94 C3` | Readers of the state enum globals | Proven (static) |
+| GPSTATE_IN_LIST | "Is state in the active list" (function 0x1CFF690): comp+0x10 list, comp+0x18 count. | 0x1CFF699 | `E8 ?? ?? ?? ?? 48 89 C1 44 8B 05 ?? ?? ?? ?? 48 BA 19 7C 4A 7F B9 79 37 9E 49 0F AF D0 48 89 D0 48 C1 E8 20 31 D0 44 8B 49 0C 46 8D 14 4D FF FF FF FF 31 D2 41 F7 F2 48 8B 01 4B 8D 0C 49 48 8D 0C C8 4E 8D 0C 89 41 8B 14 91 4C 8D 0C 52 46 3B 04 C8 74 10 0F 1F 00 8B 14 91 4C 8D 0C 52 46 3B 04 C8 75 F3 48 63 CA 48 8D 0C 49 48 8B 4C C8 08 8B 41 18 48 85 C0 74 1F 48 8B 49 10 8B 56 08` | Same | Proven it reads the list; that it is the state stack is assumed |
+| GPSTATE_IS_DEFAULT | "Is Default state" (function 0x43BA390). Gives the Default global. | 0x43BA409 | `E8 ?? ?? ?? ?? 8B 40 08 3B 05 ?? ?? ?? ?? 0F 94 C0 48 83 C4 28 C3` | Readers of the type id global | Proven (static) |
+| STR_GPSTATE_LIST_ANCHOR | String "GameManager_Pause"; the 20 state blocks start at ref+0x3D, stride 0x56. | ref at 0x4431D1A | string `GameManager_Pause` | String search | Proven (static) |
+| STR_GPSTATE_COMPONENT_FIELD | Field name in the component registration. | ref at 0x1E3BE01 | string `myCurrentStateEnum` | String search | Proven (static) |
+| WEBM_UPDATE_FRAME | Inside `Gfx_WebmMovieImpl::UpdateFrameTexture` (0x4130990): impl+0x1A2 == 1 means a new video frame. | 0x4130A36 | `80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32` | Profiler string | Proven it is that function; "called every video frame" assumed |
+| STR_WEBM_UPDATE_FRAME | String anchor for it. | ref at 0x4130F97 | string `void Gfx_WebmMovieImpl::UpdateFrameTexture()` | String search | Proven (static) |
+| EYE_RENDER_JOB_CALLS | Eye loop runs the view render job for eye 1, then eye 2 (view+0x1AF0 and slot+0x4B5E0 = eye). | 0x406C608 | `83 BE F8 19 00 00 00 4C 8B B4 24 80 00 00 00 74 34 C7 86 F0 1A 00 00 01 00 00 00 C7 87 E0 B5 04 00 01 00 00 00 49 8B 06 4C 89 F1 48 89 F2 FF 50 08` | Writers of slot+0x4B5E0 | Proven (static) |
+| UI_RENDERUI_GET_TARGET | RenderUI asks 0x4072770 for the UI's target; the `call` is the last 5 bytes (0x40C1DA2). The place to redirect the UI. | 0x40C1D86 | `49 8B 4E 08 C6 44 24 20 00 48 8D 54 24 60 4C 8D 84 24 B0 00 00 00 41 B1 01 C5 F8 77 E8 ?? ?? ?? ??` | String `void Gfx_ViewHelper::RenderUI()` | Proven (static) |
+| UI_RENDERUI_DELEGATE_LOOP | RenderUI's loop over view+0x160; the drawer call is at 0x40C1EDC (0x7C after the match). Skip per eye to remove all UI. Must-have. | 0x40C1E60 | `4D 8B 7E 08 49 8B 87 60 01 00 00 48 85 C0 74 72 8B 40 F0` | Same | Proven (static) |
+| UI_TARGET_SELECT | In 0x4072770: if slot+0x3466E == 1 (and the caller's flag is 0) use the global target `*(0x8CAA180)+0xD98`. | 0x40727E8 | `41 0F B6 87 6E 46 03 00 34 01 0A 84 24 B0 00 00 00 0F 84 ?? ?? ?? ?? 49 83 BF 40 01 00 00 00 0F 84 ?? ?? ?? ??` | Callee of RenderUI | Proven it branches; what the byte means is assumed |
+| UI_TARGET_EYE_OUTPUT | Same function: eye output slot+0x130, or slot+0x160 when slot+0x4B5E0 == 2. | 0x4072963 | `49 8D 97 30 01 00 00 48 89 F9 E8 ?? ?? ?? ?? 41 83 BF E0 B5 04 00 00 0F 84 ?? ?? ?? ??` | Same | Proven (static) |
+| STR_UI_RENDERUI | String anchor of RenderUI. | ref at 0x40C1FD8 | string `void Gfx_ViewHelper::RenderUI()` | String search | Proven (static) |
+| UI_ONDRAWUI_PASS_SETUP | OnDrawUI (0x3FB9170) builds the "UI Normal" pass for the current eye. | 0x3FB9303 | `41 0F B6 86 B1 01 00 00 8B 84 83 C4 FC 00 00 48 8B 8B B0 FC 00 00 48 69 C0 D0 B6 04 00 48 8D 14 01 48 63 84 01 E0 B5 04 00 48 69 C0 70 75 00 00 4C 8D 04 10 49 81 C0 C0 75 03 00 48 8D 15 ?? ?? ?? ?? 4C 89 F9 41 B1 01` | Profiler string | Proven (static) |
+| UI_ONDRAWUI_ENTRY_AREA | Early in OnDrawUI (0xA6 after its entry). Second signature. | 0x3FB9216 | `48 89 D9 31 D2 E8 ?? ?? ?? ?? 44 8B B7 70 03 00 00 4D 85 F6 74 2C` | Same | Proven (static) |
+| UI_NORMAL_DRAW_CALL | OnDrawUI calls the "UI Normal" drawer (this+0x4A0), `call rax` at 0x3FB93EC. | 0x3FB93BE | `48 8B 87 A0 04 00 00 48 85 C0 74 24 48 8D 97 60 04 00 00 48 89 5C 24 70 48 8D 4C 24 70 48 89 4C 24 40 48 8B 8F A8 04 00 00 4C 8D 44 24 40 FF D0 48 8D B6 C8 1A 00 00 8B 05 ?? ?? ?? ?? 65 48 8B 0C 25 58 00 00 00` | Same | Proven it calls a delegate; that it draws the UI is assumed from the pass names |
+| UI_FOREGROUND_DRAW_CALL | OnDrawUI calls the "UI Foreground" drawer (this+0x4F0), `call rax` at 0x3FB946C. | 0x3FB943B | `48 8B 87 F0 04 00 00 48 85 C0 74 27 48 89 5C 24 70 48 8D 4C 24 70 48 89 4C 24 40 48 8B 8F F8 04 00 00 48 81 C7 B0 04 00 00 4C 8D 44 24 40 48 89 FA FF D0 4D 85 ED 48 8B 74 24 60 74 40` | Same | Same |
+| STR_UI_ONDRAWUI | String anchor of OnDrawUI. | ref at 0x3FB96AC | string `void Gfx_UINodeRenderer::Internal::OnDrawUI(Gfx_View *, Gfx_Resource *)` | String search | Proven (static) |
+| STR_UI_FOREGROUND | Pass name in OnDrawUI. | ref at 0x3FB93AC | string `UI Foreground` | String search | Proven (static) |
+| STR_UI_ADDVIEW | `Gfx_UINodeRenderer::AddView` (0x15E8A220, PROTECTED): registers OnDrawUI on view+0x160. Read only, never hook. | ref at 0x15E8A22D | string `Gfx_UINodeRenderer::AddView` | String search | Proven (static) |
+| SB_ONDRAWUI_BODY | `SB::OnDrawUI` (entry 0xC76690, 0xD4 before the match): the game's HUD drawers. | 0xC76764 | `8B 84 87 C4 FC 00 00 48 8B 8F B0 FC 00 00 48 69 C0 D0 B6 04 00 48 01 C1 48 81 C1 78 45 03 00 E8 ?? ?? ?? ?? 44 8B 63 10 41 83 FC FF` | Profiler string | Proven (static) |
+| SB_ONDRAWUI_DRAWER_CALL | Its drawer loop, `call [rax+0x80]` at 0xC767BE. | 0xC767A0 | `31 C9 F3 41 0F BC CC 41 BD FE FF FF FF 41 D3 C5 48 8B 4C CB 18 48 8B 01 48 89 FA 49 89 F0 FF 90 80 00 00 00 45 21 EC` | Same | Proven (static) |
+| STR_SB_ONDRAWUI | String anchor. | ref at 0xC76849 | string `SB::OnDrawUI` | String search | Proven (static) |
+| STR_UI_EARLY | `Gfx_ViewHelper::RenderUIEarly` (0x40C1620). | ref at 0x40C1997 | string `void Gfx_ViewHelper::RenderUIEarly()` | String search | Proven (static) |
+| UI_RENDER_LATE_CALL | `Gfx_PostEffect::Render` calls `Gfx_PostEffectUI::RenderLate` (UI blur and combine), call at 0x3BC39CB. | 0x3BC399A | `F6 D3 4C 8B 8C 24 70 0A 00 00 4C 8D 84 24 78 0D 00 00 80 E3 01 88 5C 24 28 48 8B 84 24 90 00 00 00 48 89 44 24 20 48 8B 8C 24 88 00 00 00 48 89 FA` | Profiler string | Proven (static) |
+| STR_UI_RENDER_LATE | String anchor. | ref at 0x3C22B02 | string `void Gfx_PostEffectUI::RenderLate(Gfx_View *, Gfx_PostEffectUIResources &, MR_Texture *, const Gfx_PostEffectBloom &, bool)` | String search | Proven (static) |
+| STR_UI_SCENE_TO_UI_UPSCALE | Scene picture scaled to the output size before the composite. | ref at 0x3BC3C01 | string `Gfx_PostEffect::Scene to UI upscale` | String search | Proven it exists; role assumed from the name |
+| TONEMAP_COMPOSITE_CALL | `Gfx_PostEffect::Render` calls `ToneMapAndComposite` (0x3BCA1F0), call at 0x3BC47AE. | 0x3BC4796 | `48 8D 94 24 78 02 00 00 4C 8D 84 24 70 0A 00 00 48 8B 8C 24 40 01 00 00 E8 ?? ?? ?? ?? 48 8B 84 24 C0 00 00 00` | Caller search | Proven (static) |
+| TONEMAP_UI_SEPARATED | In ToneMapAndComposite: names the UI output "UI Separated Output" when the frame generation provider gave one. | 0x3BCCA23 | `48 83 BC 24 50 01 00 00 00 4C 8B BC 24 F0 05 00 00 74 13 49 8B 4F 18 48 8D 15 ?? ?? ?? ?? 45 31 C0` | String search | Proven (static) |
+| STR_UI_SEPARATED_OUTPUT | String anchor. | ref at 0x3BCCA3A | string `UI Separated Output` | String search | Proven (static) |
+| FG_PROVIDER_RTT_GET | Render reads the frame generation provider (slot+0x33570) and gets its targets (`vfunc+0x88`). Null when frame generation is off. | 0x3BC4014 | `49 8B 8F 70 35 03 00 48 85 C9 0F 84 ?? ?? ?? ?? 48 8B 01 48 8D 94 24 E0 03 00 00 FF 90 88 00 00 00 4C 8B B4 24 E0 03 00 00` | Following the UI output back | Proven (static) |
+| FG_PROVIDER_ASSIGN | Eye loop copies view+0x5BA8 into slot+0x33570 (and +0x5BB0 into +0x33578). | 0x406C8D3 | `48 8B 86 A8 5B 00 00 48 8B 8F 70 35 03 00 48 39 C8 74 1A 48 89 87 70 35 03 00 48 85 C0 74 04 F0 FF 40 08` | Writers of slot+0x33570 | Proven (static) |
+| STR_DLSSG_SEPARATED_UI | `Gfx_FrameGeneratorContext_DLSS::Schedule` (0x3995280) names "dlss-fg/separated ui" and "dlss-fg/hudless". | ref at 0x3995528 | string `dlss-fg/separated ui` | String search | Proven (static) |
+
+Looked for and not found: a UbiArt menu manager singleton (the string "MenuManager" has no code reference); a GameManager "is in pause" flag; a global "video playing" flag or movie list; who writes comp+0x28; who sets slot+0x3466E to 1; the D3D12 format of the UI pass's target view (not readable statically).
+
+Run-time probes, in order (1 and 2 fit in one launch):
+
+1. **State log**, read only, no hooks: resolve the chain, log `current` with its name each time it changes, plus the active list. Visit the title, intro video, main menu, settings, a level, pause, a loading screen and a cutscene. This fills in the "check at run time" rows and gives the Auto table.
+2. **UI skip per eye**: a live command that skips the call at 0x40C1EDC when slot+0x4B5E0 is 1, then 2. Screenshot both eyes. Expect the HUD, menus, title text and videos gone from that eye only.
+3. **UI target**: a thread-local flag around the 0x40C1EDC call; log the target view format and size of OMSetRenderTargets on that thread. Explains the earlier miss.
+4. **Separate target**: write slot+0x3466E = 1 each frame after OnPreDrawPostFx; see whether the UI leaves the eyes and what `*(0x8CAA180)+0xD98` holds.
+5. **Frame generation path**, only if 4 fails: frame generation on in the game's menu, log Streamline `slSetTagForFrame` buffer types and sizes per eye.
+
 ## Not found or not verified, in one list
 
 | Item | State |
 |---|---|
-| Anything at run time | Nothing checked in a running game. All "proven" rows are static. |
+| Anything at run time | Nothing in this map was checked in a running game by the reversing passes. All "proven" rows are static. Live results are in RE_NOTES.md. |
+| Section 8 (gameplay state, UI pass) | Static only. Which state the intro video and cutscenes use, the UI skip per eye, and the UI target format need the probes listed in section 8. |
 | Step mode during play | Default is fixed 1/60 with accumulator. Whether it changes at run time is unknown. |
 | Engine stereo path works in this build | Unknown. First test. |
 | Gameplay plane distance | Not found. Guess: plane z = 0, distance = UbiArt camera z. |
