@@ -551,6 +551,9 @@ static float g_lastPlaneD = 10.f;
 static std::atomic<int> g_recenterHead{1};
 static float g_headPose[2][7], g_headTan[2][4];
 static bool g_headValid;
+static std::mutex g_headLock;
+static uint32_t g_headSeq;
+static thread_local uint32_t g_headSeqSeen;
 static float g_origin[3], g_originYaw;
 
 static void QRot(const float q[4], const float v[3], float out[3]) {
@@ -627,7 +630,10 @@ static void LogGameSettingsIfChanged() {
   if (!first) LogGameSettings();
 }
 static void HeadForFrame() {
-  g_headValid = XrLocateEyes(g_headPose, g_headTan);
+  float np[2][7], nt[2][4];
+  bool ok = XrLocateEyes(np, nt);
+  if (ok) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(g_headPose, np, sizeof np); memcpy(g_headTan, nt, sizeof nt); ++g_headSeq; }
+  g_headValid = ok;
   if (!g_headValid) return;
   if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) {  // the right eye gets the left eye's view mirrored, as in real headsets
     g_headTan[e][0] = g_fakeTan[e ? 1 : 0]; g_headTan[e][1] = g_fakeTan[e ? 0 : 1]; g_headTan[e][2] = g_fakeTan[2]; g_headTan[e][3] = g_fakeTan[3];
@@ -669,6 +675,10 @@ static std::atomic<int> g_ovCalls{0}; static std::atomic<uint32_t> g_ovFrame{0};
 static void OverrideEye(int eye, uint8_t* rec) {
   int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
   if (v < 0 || v > 1 || !g_headValid) return;
+  // One head pose per camera pair, copied under the lock: the frame hook writes the pose on the game thread while the
+  // cameras run on the render thread, so reading the globals directly could tear a pose or mix two frames' poses.
+  static thread_local float hp[2][7], ht[2][4];
+  if (v == 0 || !g_headSeqSeen) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(hp, g_headPose, sizeof hp); memcpy(ht, g_headTan, sizeof ht); g_headSeqSeen = g_headSeq; }
   if (v == 1) { g_ovCalls++; g_ovFrame = g_gameFrameNo.load(); g_ovTid = GetCurrentThreadId(); }
   if (g_orderLog > 0) Log("ORDER camera eye %d, game frame %u, thread %u", v, g_gameFrameNo.load(), GetCurrentThreadId());
   const float* m = (const float*)rec;
@@ -678,11 +688,11 @@ static void OverrideEye(int eye, uint8_t* rec) {
   float C[3] = {m[12] + R[0] * half, m[13] + R[1] * half, m[14] + R[2] * half};
   // Head pose relative to the recentred origin, yaw removed.
   float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
-  float d[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
+  float d[3] = {hp[v][4] - g_origin[0], hp[v][5] - g_origin[1], hp[v][6] - g_origin[2]};
   float p[3] = {cy * d[0] + sy * d[2] + g_fakeHead[0], d[1] + g_fakeHead[1], -sy * d[0] + cy * d[2] + g_fakeHead[2]};  // fakehead: lab only
   float qy[4] = {0, sinf(-g_originYaw / 2), 0, cosf(-g_originYaw / 2)};
   float qtest[4];
-  const float* q = g_headPose[v];
+  const float* q = hp[v];
   if (g_poseTestMode) {
     int md = g_poseTestMode, pitch = md >= 4;  // 4, 5, 6: as 1, 2, 3 but pitch (about the head's right axis)
     if (pitch) md -= 3;
@@ -715,7 +725,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   float t[4], turn = 0;
   {
     float ipd = 0;
-    for (int i = 4; i < 7; i++) { float dd = g_headPose[1][i] - g_headPose[0][i]; ipd += dd * dd; }
+    for (int i = 4; i < 7; i++) { float dd = hp[1][i] - hp[0][i]; ipd += dd * dd; }
     ipd = sqrtf(ipd);
     float hc = g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f;
     if (g_symX) {
@@ -724,7 +734,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
       float a = atanf(hc), H = 0;
       for (int e = 0; e < 2; e++) {
         float ae = e == 0 ? a : -a;  // left eye turned right
-        H = std::max(H, std::max(atanf(g_headTan[e][0]) + ae, atanf(g_headTan[e][1]) - ae));
+        H = std::max(H, std::max(atanf(ht[e][0]) + ae, atanf(ht[e][1]) - ae));
       }
       t[0] = t[1] = tanf(H);
       turn = v == 0 ? -a : a;  // rotation about up (+ turns left): left eye turns right
@@ -733,11 +743,11 @@ static void OverrideEye(int eye, uint8_t* rec) {
       float T = 0;
       for (int e = 0; e < 2; e++) {
         float ce = e == 0 ? hc : -hc;
-        T = std::max(T, std::max(g_headTan[e][0] + ce, g_headTan[e][1] - ce));
+        T = std::max(T, std::max(ht[e][0] + ce, ht[e][1] - ce));
       }
       t[0] = T - cE; t[1] = T + cE;
     }
-    t[2] = std::max(g_headTan[0][2], g_headTan[1][2]); t[3] = std::max(g_headTan[0][3], g_headTan[1][3]);
+    t[2] = std::max(ht[0][2], ht[1][2]); t[3] = std::max(ht[0][3], ht[1][3]);
   }
   // The eye's orientation with the turn applied in its own frame: qe = q * rotY(turn).
   float qt[4] = {0, sinf(turn / 2), 0, cosf(turn / 2)};
@@ -772,7 +782,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
   alignas(16) float off[4] = {g_symX ? 0.f : g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
-  float drawn[7] = {qe[0], qe[1], qe[2], qe[3], g_headPose[v][4], g_headPose[v][5], g_headPose[v][6]};
+  float drawn[7] = {qe[0], qe[1], qe[2], qe[3], hp[v][4], hp[v][5], hp[v][6]};
   if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
   std::lock_guard<std::mutex> pl(g_pairLock);
   memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
