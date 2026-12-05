@@ -38,6 +38,7 @@
 #pragma comment(lib, "ole32.lib")
 #include <MinHook.h>
 #include "capture.h"
+#include "hud.h"
 #include "xr.h"
 
 extern "C" uintptr_t g_realVersion[17] = {};
@@ -329,14 +330,18 @@ static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void
       uint64_t* q = (uint64_t*)(slot + se * 0x7570 + sfo); Log("UISLOT raw %llx %llx %llx %llx %llx %llx %llx %llx", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
       for (int k = 0; k < 6; k++) { uint8_t* o = (uint8_t*)q[k]; if (Readable(o, 0x40)) { uint64_t* r = (uint64_t*)o; Log("UISLOT  [%d] %p: %llx %llx %llx %llx %llx %llx %llx %llx", k, o, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); } } Log("UISLOT eye %d slot %p, scanning slot+eye*0x7570+0x%X", se, slot, sfo); CaptureFindRt(slot + se * 0x7570 + sfo, g_slotFindDepth); } }
   if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipMenu, eye) || UiHide3D() || t_skipEyeUi) return;
-  g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
+  if (UiSkip(g_uiSkipMenu, eye) || t_skipEyeUi) return;
+  int how = HudEnter(eye, UiHide3D(), "menus");
+  if (how) g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
+  HudLeave(how, "menus");
 }
 static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
   int eye = (t_hudCalls++ & 1) ? 2 : 1;
   if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipHud, eye) || UiHide3D() || t_skipEyeUi) return;
-  g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
+  if (UiSkip(g_uiSkipHud, eye) || t_skipEyeUi) return;
+  int how = HudEnter(eye, UiHide3D(), "HUD");
+  if (how) g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
+  HudLeave(how, "HUD");
 }
 static std::atomic<void*> g_webmLast{nullptr};
 static std::atomic<int> g_webmWidgets{0}, g_webmUploads{0};
@@ -898,6 +903,9 @@ static void HandleCommand(const std::string& line) {
   else if (c == "posetest") { float d = 0; int md = 0, lg = 8; sscanf(line.c_str(), "%*s %f %d %d", &d, &md, &lg); g_poseTestDeg = d; g_poseTestMode = md; g_poseTestLog = lg; Log("CMD pose test %.1f deg mode %d", d, md); }
   else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
   else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
+  else if (c == "hudpanel") { int m = atoi(arg); HudSetMode(m); XrSetUiPanel(m ? 1 : 0, 0, 1.0f); }
+  else if (c == "hudseq") { HudSeq(arg[0] ? atoi(arg) : 2); Log("CMD HUD sequence probe %s", arg); }
+  else if (c == "hudprobe") { HudProbe(arg[0] ? atoi(arg) : 8); Log("CMD HUD probe %s", arg); }
   else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
   else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }

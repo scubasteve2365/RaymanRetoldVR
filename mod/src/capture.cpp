@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include "capture.h"
+#include "hud.h"
 
 extern void Log(const char* fmt, ...);
 
@@ -99,7 +100,7 @@ static void UiCopy(ID3D12GraphicsCommandList* list) {
 void CaptureGrabUi(const wchar_t* path) { g_uiGrabPath = path; g_uiGrabReq = 1; }
 void CaptureSetUi(void* res, int state) { g_uiRes = (ID3D12Resource*)res; g_uiState = state; Log("UI panel source %p, state %d", res, state); }
 void* CaptureUiTex(int* w, int* h, int* fmt) {
-  if (!g_uiRes.load() || !g_uiTex) return nullptr;
+  if (!g_uiRes.load() || !g_uiTex || !HudFresh()) return nullptr;
   D3D12_RESOURCE_DESC d = g_uiTex->GetDesc(); *w = (int)d.Width; *h = (int)d.Height; *fmt = (int)d.Format; return g_uiTex;
 }
 
@@ -170,7 +171,7 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
   }
   if (g_eyesOn.load() && strcmp(kind, "resource") == 0 && src) {
     D3D12_RESOURCE_DESC sd = src->GetDesc();
-    if (sd.Width == d.Width && sd.Height == d.Height) EyeCopy(list, dst, d);
+    if (sd.Width == d.Width && sd.Height == d.Height) { int e = g_eyeThisFrame.load(); EyeCopy(list, dst, d); HudNoteEye(src, e); }
   }
   bool eyeGrab = false;
   std::wstring eyePath;
@@ -385,6 +386,7 @@ static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, 
   // 8-bit RGBA or BGRA only; 10-bit formats are unpacked to 8 bits.
   const bool bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
   const bool r10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+  const bool alphaOnly = path.find(L"alpha") != std::wstring::npos;  // lab: a file name with "alpha" gets the alpha channel as grey
   const uint32_t row = w * 3 + (4 - (w * 3) % 4) % 4;
   BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
   fh.bfType = 0x4d42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + row * h;
@@ -400,6 +402,7 @@ static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, 
         r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
       } else if (bgra) { b = s[x * 4]; g = s[x * 4 + 1]; r = s[x * 4 + 2]; }
       else { r = s[x * 4]; g = s[x * 4 + 1]; b = s[x * 4 + 2]; }
+      if (alphaOnly && !r10) r = g = b = s[x * 4 + 3];
       line[x * 3] = b; line[x * 3 + 1] = g; line[x * 3 + 2] = r;
     }
     fwrite(line.data(), row, 1, f);
@@ -556,6 +559,7 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(lv[16], reinterpret_cast<void*>(&HookCopyRegion), reinterpret_cast<void**>(&g_origCopyRegion));
       MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
       Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
+      HudInstallHooks(dev, cl);  // HUD on its own panel (hud.cpp): OMSetRenderTargets, Draw, CreateRenderTargetView
       // Render target probe hooks (rtlog) are off: two runs with them ended in a GPU reset and a silent exit (2026-12-04).
       if (false) {
       MH_CreateHook(lv[46], reinterpret_cast<void*>(&HookOMSet), reinterpret_cast<void**>(&g_origOMSet));
@@ -624,4 +628,5 @@ void CaptureEyes(bool on, void (*callback)(void*, void*)) { g_eyeCallback = call
 bool CaptureEyeInfo(int* w, int* h, int* fmt) { *w = g_eyeW; *h = g_eyeH; *fmt = g_eyeFmt; return g_eyeW.load() > 0; }
 void CaptureEyeStats(unsigned long long* pairs, unsigned long long* missing) { *pairs = g_eyePairs; *missing = g_eyeMissing; }
 void* CaptureGameDevice() { return g_device; }
+unsigned long long CapturePresentCount() { return g_presents.load(); }
 void* CaptureGameQueue() { return g_queue.load(); }

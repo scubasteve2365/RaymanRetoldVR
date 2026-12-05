@@ -243,3 +243,13 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 - Build 6 tested in play on RigB: Auto goes 3D at state Default (09:44:01), no HUD in either eye (`snaps\play1.png`), PauseMenu goes to the fixed screen with the whole menu (`snaps\pause1.png`), back to 3D on resume. 72.00 fps, speed 1.0000, game frame 13.89 ms at fakehz 72.
 - RigA this morning (07:26) ran build 5, buildid 26720422 (same as RigB), upscaler quality 1, 72 Hz; 44 TICK windows from 48.9 to 72.0 fps, median 67.8.
 - Build 6 handed to RigA 09:46, deployed. version.dll sha256 7eb6ed53f701a98a.
+
+## HUD on its own panel, 2026-12-05 12:00 to 12:40 (buildid 26720422, RigB, SteamVR null headset, fakehz 72)
+
+Found where the UI really goes (hud.cpp probes `hudprobe`, `hudseq`; logs in the game folder's RaymanRetoldVR.log of those runs):
+- The two UI drawers (menus OnDrawUI, HUD SB::OnDrawUI) only queue work: no D3D draws or binds happen inside them.
+- The game draws nearly everything with ExecuteIndirect: DrawInstanced / DrawIndexedInstanced counts stay 0.
+- Per eye, on the render thread, in this order: bind 3068x1726 f63, menus drawer, **bind that eye's own UI target (5216x2934 RGBA8 f28, one per frame in flight)**, HUD drawer, post chain (1141x642 f10 bloom, 2282x1284, 4564x2567 f26, 3068x1726 f10), then a bind of the eye output (5216x2934 f28, the same targets for both eyes) where the UI target is joined onto the picture, then the per-eye copy (SaveStereoTex). The UI target is never cleared with ClearRenderTargetView, which is why the clear probe missed it.
+- The per-eye copies' source is the same output target for both eyes (both eyes render into it in turn).
+
+HUD panel (build 7 dev, `hudpanel 1`, menu row Game HUD in 3D = Panel, the default): in a play state with the 3D world shown, the right eye's drawers are skipped, the left eye's drawers run, and the first eye-size RGBA8 bind after the left eye's menus drawer (the left UI target) is swapped for our own texture (OMSetRenderTargets on the system d3d12 vtable, cleared to 0 once per frame on the game's list). Result on RigB in play (12:28, `snaps\hud1.bmp`, `snaps\hudeyes_0.bmp`, `_1.bmp`): our texture holds the HUD alone (Rayman portrait, lum count) on black, both eye pictures have no HUD. 72.00 fps, speed 1.0000, game frame 13.89 ms, frame hook 0.085 ms. capture.cpp copies the texture after the right eye's copy; xr.cpp shows it as a quad at the screen's pose (premultiplied alpha). Not visible on RigB (its Headset Window shows no quads): headset check needed.
