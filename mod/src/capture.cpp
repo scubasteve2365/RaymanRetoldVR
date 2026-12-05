@@ -132,6 +132,7 @@ static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, co
   for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
   list->ResourceBarrier(2, b);
   if (e == 1) UiCopy(list);  // both eyes' UI passes are done by the right eye's copy
+  EyeCopyNote(e);
 }
 
 static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {

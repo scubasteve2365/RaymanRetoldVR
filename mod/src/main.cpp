@@ -150,6 +150,7 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
+static std::atomic<int> g_orderLog{0};          // lab: log the order of head read, camera, eye copy and submit for n submits
 static std::atomic<int> g_hud3d{0};       // 0: the game's HUD is hidden while you play in the 3D world (it would follow your head), 1: shown
 static std::atomic<int> g_stateScreen{1}; // the current gameplay state is a menu, loading or video state (from the table below)   // what Auto picks now (1 = screen), set by the detector
 static std::atomic<int> g_panelNow{0};    // this frame
@@ -409,7 +410,9 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     }
   }
   ++g_gameFrameNo;
+  { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
+  if (g_orderLog > 0) Log("ORDER head pose read, game frame %u, thread %u", g_gameFrameNo.load(), GetCurrentThreadId());
   if (g_focusSleepOff && app) app[0x64B] = 0;
   if (g_focusKeep && g_vrOn && app) app[0x64A] = 1;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
@@ -648,9 +651,13 @@ static void LogRecord(const char* tag, int eye, const uint8_t* r) {
 static std::atomic<float> g_poseTestDeg{0};
 static std::atomic<int> g_poseTestMode{0}, g_poseTestLog{0};
 static std::atomic<int> g_drawnSign{0};
+
+static std::atomic<int> g_ovCalls{0}; static std::atomic<uint32_t> g_ovFrame{0}; static std::atomic<uint32_t> g_ovTid{0};
 static void OverrideEye(int eye, uint8_t* rec) {
   int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
   if (v < 0 || v > 1 || !g_headValid) return;
+  if (v == 1) { g_ovCalls++; g_ovFrame = g_gameFrameNo.load(); g_ovTid = GetCurrentThreadId(); }
+  if (g_orderLog > 0) Log("ORDER camera eye %d, game frame %u, thread %u", v, g_gameFrameNo.load(), GetCurrentThreadId());
   const float* m = (const float*)rec;
   float R[3] = {m[0], m[1], m[2]}, U[3] = {m[4], m[5], m[6]}, B[3] = {m[8] * g_backSign, m[9] * g_backSign, m[10] * g_backSign};
   // Centre of the engine's two eyes = the game camera: undo the engine's own sideways eye offset.
@@ -659,7 +666,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   // Head pose relative to the recentred origin, yaw removed.
   float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
   float d[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
-  float p[3] = {cy * d[0] + sy * d[2], d[1], -sy * d[0] + cy * d[2]};
+  float p[3] = {cy * d[0] + sy * d[2] + g_fakeHead[0], d[1] + g_fakeHead[1], -sy * d[0] + cy * d[2] + g_fakeHead[2]};  // fakehead: lab only
   float qy[4] = {0, sinf(-g_originYaw / 2), 0, cosf(-g_originYaw / 2)};
   float qtest[4];
   const float* q = g_headPose[v];
@@ -821,8 +828,12 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 }
 
 // ---------------- VR start ----------------
+void EyeCopyNote(int eye) {
+  if (g_orderLog > 0) Log("ORDER eye copy %d recorded, game frame %u, thread %u", eye, g_gameFrameNo.load(), GetCurrentThreadId());
+}
 static void SubmitEyes(void* l, void* r) {
-  if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u", (int)g_drawnSign, g_gameFrameNo.load()); }
+  if (g_orderLog > 0) { g_orderLog--; Log("ORDER submit, game frame %u, thread %u", g_gameFrameNo.load(), GetCurrentThreadId()); }
+  if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u | right-eye camera calls since last submit %d, last at game frame %u, thread %u, submit thread %u", (int)g_drawnSign, g_gameFrameNo.load(), g_ovCalls.exchange(0), g_ovFrame.load(), g_ovTid.load(), GetCurrentThreadId()); }
   if (g_submitOn) XrSubmit(l, r);
 }
 static DWORD WINAPI VrStartThread(void*) {
@@ -910,6 +921,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "hudprobe") { HudProbe(arg[0] ? atoi(arg) : 8); Log("CMD HUD probe %s", arg); }
   else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
   else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
+  else if (c == "orderlog") { g_orderLog = atoi(arg); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }

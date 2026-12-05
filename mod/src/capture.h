@@ -1,6 +1,7 @@
 // Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
 #pragma once
-void HudNoteEye(void* res, int eye);  // hud.cpp: the source of each per-eye copy is that eye's output target
+void HudNoteEye(void* res, int eye);
+void EyeCopyNote(int eye);  // main.cpp: an eye copy was just recorded (pose pairing)  // hud.cpp: the source of each per-eye copy is that eye's output target
 // Hooks the system D3D12 queue and DXGI Present (not game code) once the game's device is up.
 void CaptureStart();
 bool CaptureReady();
