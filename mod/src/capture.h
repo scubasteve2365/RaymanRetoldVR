@@ -36,3 +36,5 @@ void CaptureSetUi(void* res, int state);
 void* CaptureUiTex(int* w, int* h, int* fmt);
 // Probe: logs every pointer reachable from root (depth levels) that is a render target the game made a view for.
 void CaptureFindRt(void* root, int depth);
+void CaptureGrabUi(const wchar_t* path);  // BMP of our copy of the UI picture, next frame
+void CaptureClearLog(int frames);  // probe: log render targets cleared (size, format, colour) for n frames
