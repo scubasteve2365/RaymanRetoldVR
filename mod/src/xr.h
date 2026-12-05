@@ -30,6 +30,10 @@ void XrSetMenuPlace(float distance, float width, float drop);
 float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();
+void XrPaceWait();
+void XrSetPace(int on);
+int XrPaceOn();
+double XrPaceMs();
 // Game thread: newest eye poses in the LOCAL space and the eye tangents (left, right, up, down; positive numbers).
 // pose: qx qy qz qw px py pz. False until the runtime gives a frame.
 bool XrLocateEyes(float pose[2][7], float tans[2][4]);

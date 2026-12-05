@@ -30,7 +30,7 @@ static void SettingsLoad() {
   Settings d;
   g_set.stageDist = IniF("ScreenDistance", d.stageDist);
   g_set.stageWidth = IniF("ScreenWidth", d.stageWidth);
-  g_set.screenMode = std::max(0, std::min(2, (int)IniF("GamePicture", (float)d.screenMode)));
+  g_set.screenMode = std::max(0, std::min(2, (int)IniF("GamePicture8", (float)d.screenMode)));  // key renamed in build 8 so an old Auto starts as 3D world (Steve 2026-12-05: stay in 3D everywhere)
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution", (float)d.resPct))));
@@ -43,7 +43,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
   IniW("Resolution", (float)g_set.resPct);
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);

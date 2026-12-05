@@ -101,6 +101,13 @@ static std::atomic<float> g_menuDist{1.2f}, g_menuWidth{1.1f}, g_menuDrop{0.15f}
 static ID3D12CommandAllocator* g_alloc[3];
 static ID3D12GraphicsCommandList* g_list[3];
 static ID3D12Fence* g_fence;
+// Build 8: OpenXR gets its own command queue. With the game's queue, SteamVR's waits for its compositor landed in the
+// game's GPU queue: at a real 72 Hz the GPU sat idle (56% busy) and the game fell to 49 fps (RigB 2026-12-05; no
+// submit: 72). Now the game queue only signals when a frame's eyes are ready; our queue waits for that, copies, and
+// the game queue waits for our short copy before it overwrites the eye textures. RRVR_GAME_QUEUE=1 restores the old way.
+static ID3D12CommandQueue* g_xrQueue;
+static ID3D12Fence* g_gameFence;
+static uint64_t g_gameVal;
 static uint64_t g_fenceValue;
 static uint64_t g_slotFence[3];
 static int g_slot;
@@ -188,6 +195,26 @@ static void PollEvents() {
 }
 
 static bool g_endPending;   // under g_frameLock
+// Pacing (RiftApartVR's XrPaceWait): the game starts each frame when the worker's xrWaitFrame returns, so the game's frames
+// run on the headset's beat instead of the game's own 72 Hz clock, which drifts against it and made every frame late.
+static std::atomic<uint64_t> g_waitSeq{0};
+static HANDLE g_waitEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+static std::atomic<int> g_pace{1};
+static std::atomic<int64_t> g_readyTicks{0}; static std::atomic<int> g_readyN{0};  // xrBeginFrame to the game's picture being ready (SteamVR counts this as app CPU time)
+static std::atomic<int64_t> g_paceTicks{0};
+void XrSetPace(int on) { g_pace = on; Log("XR pace the game on xrWaitFrame %d", on); }
+int XrPaceOn() { return g_pace; }
+double XrPaceMs() { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return g_paceTicks.exchange(0) * 1000.0 / f.QuadPart; }
+void XrPaceWait() {
+  static uint64_t seen;
+  const int64_t period = g_periodNs;
+  if (!g_pace || !g_running || period <= 0) return;
+  LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
+  const ULONGLONG limitMs = (ULONGLONG)(period * 3 / 2 / 1000000) + 1, start = GetTickCount64();
+  while (g_waitSeq.load() == seen && GetTickCount64() - start < limitMs) WaitForSingleObject(g_waitEvent, 2);
+  seen = g_waitSeq.load();
+  QueryPerformanceCounter(&t1); g_paceTicks += t1.QuadPart - t0.QuadPart;
+}
 static void EndPendingLocked();
 static DWORD WINAPI Worker(void*) {
   for (;;) {
@@ -197,11 +224,13 @@ static DWORD WINAPI Worker(void*) {
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     if (XR_FAILED(p_xrWaitFrame(g_sess, &wi, &fs))) { Sleep(5); continue; }
     g_periodNs = fs.predictedDisplayPeriod;
+    ++g_waitSeq; SetEvent(g_waitEvent);
     if (fs.predictedDisplayPeriod > 0) { int64_t mp = g_minPeriodNs.load(); if (!mp || fs.predictedDisplayPeriod < mp) { g_minPeriodNs = fs.predictedDisplayPeriod; Log("XR headset rate %.2f Hz (frame period %.3f ms)", 1e9 / (double)fs.predictedDisplayPeriod, fs.predictedDisplayPeriod / 1e6); } }
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
     XrResult r = p_xrBeginFrame(g_sess, &bi);
     if (XR_FAILED(r)) { Log("XR xrBeginFrame %d", (int)r); continue; }
     ++g_begun;
+    LARGE_INTEGER b0; QueryPerformanceCounter(&b0);
     {
       std::lock_guard<std::mutex> l(g_frameLock);
       g_frameOpen = true;
@@ -210,6 +239,7 @@ static DWORD WINAPI Worker(void*) {
     // Wait for the Present thread to end it. If the game is late, end it empty so the runtime keeps going.
     DWORD wr = WaitForSingleObject(g_frameEnded, (DWORD)(fs.predictedDisplayPeriod / 1000000 * 2 + 5));
     if (wr == WAIT_OBJECT_0) {
+      LARGE_INTEGER b1; QueryPerformanceCounter(&b1); g_readyTicks += b1.QuadPart - b0.QuadPart; ++g_readyN;
       std::lock_guard<std::mutex> l(g_frameLock);
       if (g_endPending) EndPendingLocked();
     } else {
@@ -236,6 +266,12 @@ bool XrStartSession(void* device, void* queue, int eyeW, int eyeH, int dxgiForma
   XrGraphicsBindingD3D12KHR gb{XR_TYPE_GRAPHICS_BINDING_D3D12_KHR};
   gb.device = g_dev;
   gb.queue = g_queue;
+  if (!getenv("RRVR_GAME_QUEUE")) {
+    D3D12_COMMAND_QUEUE_DESC qd{}; qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (SUCCEEDED(g_dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&g_xrQueue))) && SUCCEEDED(g_dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_gameFence)))) {
+      gb.queue = g_xrQueue; Log("XR own command queue for the headset (the game's queue never waits on the compositor)");
+    } else { if (g_xrQueue) g_xrQueue->Release(); g_xrQueue = nullptr; Log("XR own queue not made, using the game's queue"); }
+  } else Log("XR using the game's queue (RRVR_GAME_QUEUE)");
   XrSessionCreateInfo ci{XR_TYPE_SESSION_CREATE_INFO};
   ci.next = &gb;
   ci.systemId = g_sys;
@@ -567,9 +603,17 @@ void XrSubmit(void* leftEye, void* rightEye) {
   bool uiOn = g_uiPanel && g_projection.load() && UiRecord(list, &g_endUi);
   { StageTimer stC(1); list->Close();
   ID3D12CommandList* lists[] = {list};
-  g_queue->ExecuteCommandLists(1, lists); }
   g_slotFence[s] = ++g_fenceValue;
-  g_queue->Signal(g_fence, g_slotFence[s]);
+  if (g_xrQueue) {
+    g_queue->Signal(g_gameFence, ++g_gameVal);     // this frame's eyes (and UI) are written once the game queue gets here
+    g_xrQueue->Wait(g_gameFence, g_gameVal);
+    g_xrQueue->ExecuteCommandLists(1, lists);
+    g_xrQueue->Signal(g_fence, g_slotFence[s]);
+    g_queue->Wait(g_fence, g_slotFence[s]);         // the next frame's eye copies wait for ours (a fraction of a ms)
+  } else {
+    g_queue->ExecuteCommandLists(1, lists);
+    g_queue->Signal(g_fence, g_slotFence[s]);
+  } }
   for (int e = 0; e < 2; e++) {
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     StageTimer stR(2); p_xrReleaseSwapchainImage(g_chain[e], &ri);
@@ -621,11 +665,12 @@ void XrSubmit(void* leftEye, void* rightEye) {
   SetEvent(g_frameEnded);
 }
 
+static double ReadyMs() { LARGE_INTEGER f; QueryPerformanceFrequency(&f); int n = g_readyN.exchange(0); return n ? g_readyTicks.exchange(0) * 1000.0 / f.QuadPart / n : 0; }
 void XrStats() {
   static uint64_t lb, ls, ln;
   uint64_t b = g_begun, s = g_submitted, n = g_noFrame;
-  Log("XRSTAT running %d display %.2f Hz (now %.2f) | frames begun %llu submitted %llu ended empty %llu (since last)", (int)g_running.load(), XrDisplayHz(), XrFramePeriodHz(),
-      b - lb, s - ls, n - ln);
+  Log("XRSTAT running %d display %.2f Hz (now %.2f) | frames begun %llu submitted %llu ended empty %llu (since last) | pace %d waited %.1f ms | begin to picture ready avg %.2f ms", (int)g_running.load(), XrDisplayHz(), XrFramePeriodHz(),
+      b - lb, s - ls, n - ln, g_pace.load(), XrPaceMs(), ReadyMs());
   lb = b; ls = s; ln = n;
 }
 

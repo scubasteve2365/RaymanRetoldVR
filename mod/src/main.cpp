@@ -46,7 +46,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 6 (2026-12-05)";
+static const char* kBuild = "build 8 (2026-12-05)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -155,7 +155,7 @@ static std::atomic<int> g_orderLog{0};
 // frame are kept in a ring by camera sequence; when the right eye's copy is recorded, the sequence it was drawn with
 // (newest minus g_pairLag) is noted, and the submit at that frame's Present sends that pair. Without it, a game that
 // runs ahead of its Present (GPU bound, below the headset rate) sent the next frame's pose with a picture (2026-12-05).
-struct DrawnPair { float pose[2][7]; float tan[2][4]; };
+struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; };
 static DrawnPair g_pairRing[16], g_pairPending;
 static std::atomic<uint32_t> g_camSeq{0}, g_copySeq{0};
 static std::atomic<int> g_pairMode{1}, g_pairLag{0};
@@ -422,6 +422,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       else if (g_savedEyeDist >= 0) { *g_eyeDist = g_savedEyeDist; g_savedEyeDist = -1; }
     }
   }
+  if (g_vrOn) XrPaceWait();
   ++g_gameFrameNo;
   { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
@@ -786,7 +787,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
   std::lock_guard<std::mutex> pl(g_pairLock);
   memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
-  if (v == 1) { uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
+  if (v == 1) { g_pairPending.testSign = g_drawnSign; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
 }
 
 
@@ -863,6 +864,7 @@ static void SubmitEyes(void* l, void* r) {
   if (g_pairMode) {
     DrawnPair d; { std::lock_guard<std::mutex> pl(g_pairLock); d = g_pairRing[g_copySeq.load() & 15]; }
     for (int e = 0; e < 2; e++) XrSetDrawnView(e, d.pose[e], d.tan[e]);
+    if (g_poseTestLog > 0) Log("POSETEST pair %u (newest %u) sent with sign %d", g_copySeq.load(), g_camSeq.load(), d.testSign);
   }
   if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u | right-eye camera calls since last submit %d, last at game frame %u, thread %u, submit thread %u", (int)g_drawnSign, g_gameFrameNo.load(), g_ovCalls.exchange(0), g_ovFrame.load(), g_ovTid.load(), GetCurrentThreadId()); }
   if (g_submitOn) XrSubmit(l, r);
@@ -955,6 +957,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "orderlog") { g_orderLog = atoi(arg); }
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
+  else if (c == "pace") { XrSetPace(atoi(arg)); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
   else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
