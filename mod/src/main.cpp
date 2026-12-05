@@ -147,7 +147,9 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 // Screen: the game's picture flat on a panel fixed in the room, seen whole (menus, videos, splash screens; Steve
 // 2026-12-04, STANDARDS.md "Phase 1: build 1" item 12). Both eyes from the game's own camera with no eye distance.
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
-static std::atomic<int> g_panelAuto{0};   // what Auto picks now (1 = screen), set by the detector
+static std::atomic<int> g_panelAuto{0};
+static std::atomic<int> g_hud3d{0};       // 0: the game's HUD is hidden while you play in the 3D world (it would follow your head), 1: shown
+static std::atomic<int> g_stateScreen{1}; // the current gameplay state is a menu, loading or video state (from the table below)   // what Auto picks now (1 = screen), set by the detector
 static std::atomic<int> g_panelNow{0};    // this frame
 static float g_savedEyeDist = -1;
 static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
@@ -265,12 +267,15 @@ static std::atomic<int> g_videoFrames{0};   // WebM frame uploads, counted by th
 static int g_stateLast = -2, g_videoQuiet = 1000;
 // Every frame while VR is on: sets g_panelAuto from the gameplay state and whether a video is playing.
 static void UpdateAuto() {
-  int st = ReadGameplayState();
+  // The state read walks a hash map with VirtualQuery guards (0.3 ms); every 6th frame is plenty (12 times a second at 72 Hz).
+  static int tick, st = -1;
+  if (tick++ % 6 == 0) st = ReadGameplayState();
   int vf = g_videoFrames.exchange(0);
   g_videoQuiet = vf > 0 ? 0 : std::min(g_videoQuiet + 1, 1000);
   bool video = g_videoQuiet < 36;  // a video frame uploaded in about the last half second
   const StateDef* d = StateByIndex(st);
   int want = video ? 1 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
+  g_stateScreen = want;
   if (st != g_stateLast) { g_stateLast = st; Log("STATE gameplay state %d %s", st, d ? d->name : "(unknown)"); }
   static int lastWant = -1; static bool lastVideo;
   if (want != lastWant || video != lastVideo) { lastWant = want; lastVideo = video; Log("AUTO picture %s (state %s, video %s)", want ? "Screen" : "3D world", d ? d->name : "unknown", video ? "playing" : "no"); }
@@ -286,28 +291,48 @@ using WebmFn = void(__fastcall*)(void*);
 static WebmFn g_origWebm;
 static std::atomic<int> g_uiSkipMenu{0}, g_uiSkipHud{0};  // 0 draw, 1 skip left, 2 skip right, 3 skip both eyes, 4 skip always
 static std::atomic<int> g_uiLog{0};
+static std::atomic<int> g_uiTarget{0};   // lab: write slot+0x3466E = 1 so RenderUI picks the global UI target (HOOK_MAP 8 probe 4)
+static thread_local int t_menuCalls, t_hudCalls;
+static uint8_t* UiSlot(uint8_t* view) {
+  // slot = *(view+0xFCB0) + frameSlot*0x4B6D0, frameSlot = *(int*)(view + 0xFCC4 + tls[0x1B1]*4), tls from gs:[0x58][*(exe+0x8D65780)]
+  if (!Readable(view + 0xFCB0, 0x20)) return nullptr;
+  uint8_t** tlsArr = (uint8_t**)__readgsqword(0x58);
+  uint32_t ti = *(uint32_t*)(g_base + 0x8D65780);
+  if (!tlsArr || ti > 4096) return nullptr;
+  uint8_t* tls = tlsArr[ti];
+  if (!Readable(tls + 0x1B1, 1)) return nullptr;
+  int fs = *(int*)(view + 0xFCC4 + tls[0x1B1] * 4);
+  uint8_t* slot = *(uint8_t**)(view + 0xFCB0) + (int64_t)fs * 0x4B6D0;
+  return Readable(slot + 0x4B5E0, 4) ? slot : nullptr;
+}
 static int UiEye(void* a1, void* a2) {
   void* args[2] = {a1, a2};
   for (void* a : args) if (Readable((uint8_t*)a + 0x1AF0, 4)) { int e = *(int*)((uint8_t*)a + 0x1AF0); if (e >= 0 && e <= 2) return e; }
   return -1;
 }
 static bool UiSkip(int mode, int eye) { return mode == 4 || (mode == 3 && eye > 0) || (mode == 1 && eye == 1) || (mode == 2 && eye == 2); }
+// Steve, 2026-12-05: nothing may follow the headset. In the 3D world the game draws its HUD into each eye at screen depth,
+// so it rides along with your head; hide it there unless the player turns it on. Menus and pause go to the fixed screen (Auto).
+// In a menu state with the picture forced to 3D world the UI still draws, or the menu could not be used.
+static bool UiHide3D() { return g_vrOn && !g_panelNow && !g_hud3d && !g_stateScreen; }
 static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
-  int eye = UiEye(a1, a2);
+  int eye = (t_menuCalls++ & 1) ? 2 : 1;  // measured: first call of each pair draws the left eye
+  if (g_uiTarget) { uint8_t* slot = UiSlot((uint8_t*)a2); if (slot) slot[0x3466E] = 1;
+    static int told; if (told++ < 4) { uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); Log("UI target probe: view %p slot %p (eye field %d) global %p", a2, slot, slot ? *(int*)(slot + 0x4B5E0) : -9, g); } }
   if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipMenu, eye)) return;
+  if (UiSkip(g_uiSkipMenu, eye) || UiHide3D()) return;
   g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
 }
 static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
-  int eye = UiEye(a1, a2);
+  int eye = (t_hudCalls++ & 1) ? 2 : 1;
   if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipHud, eye)) return;
+  if (UiSkip(g_uiSkipHud, eye) || UiHide3D()) return;
   g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
 }
 static void __fastcall HookWebm(void* impl) { ++g_videoFrames; g_origWebm(impl); }
 
 static std::atomic<int> g_submitOn{1};  // lab: 0 skips the copy to the headset (eyes still copied out)
-static int64_t g_modTicks;                // the mod's own time in FrameHook, this tick window
+static int64_t g_modTicks, g_autoTicks;                // the mod's own time in FrameHook, this tick window
 static void LogGameSettingsIfChanged();
 static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   uint8_t* app = (uint8_t*)appv;
@@ -320,7 +345,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
   }
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
-  if (g_vrOn) UpdateAuto();
+  if (g_vrOn) { LARGE_INTEGER a0, a1; QueryPerformanceCounter(&a0); UpdateAuto(); QueryPerformanceCounter(&a1); g_autoTicks += a1.QuadPart - a0.QuadPart; }
   if (g_vrOn) {
     int pm = g_panelMode, want = pm == 2 ? 1 : pm == 1 ? 0 : (int)g_panelAuto;
     if (want != g_panelNow) {
@@ -375,6 +400,8 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     {
       LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
       double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
+      char stg[200]; XrSubmitStages(stg, sizeof stg, subN);
+      Log("MODCOST submit stages ms: %s | xrEndFrame %.3f ms per submit (on the XR thread unless endworker 0) | auto %.3f ms per frame", stg, subN ? XrEndFrameMs() / subN : XrEndFrameMs() * 0, s.frames ? g_autoTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0); g_autoTicks = 0;
       Log("MODCOST per frame: frame hook %.3f ms, headset submit %.3f ms (of it waiting %.3f ms) over %d submits | game frame %.2f ms",
           s.frames ? g_modTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0, subN ? subMs / subN : 0, subN ? waitMs / subN : 0, subN,
           s.frames ? el * 1000.0 / s.frames : 0);
@@ -784,6 +811,9 @@ static void HandleCommand(const std::string& line) {
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
   else if (c == "uiskip") { int a1 = 0, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_uiSkipMenu = a1; g_uiSkipHud = b1; Log("CMD skip UI: menus/video %d, HUD %d (0 draw, 1 left, 2 right, 3 both eyes, 4 always)", a1, b1); }
+  else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
+  else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
+  else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
   else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
   else if (c == "eyecopy") { CaptureEyes(atoi(arg) != 0, SubmitEyes); }

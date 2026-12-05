@@ -38,3 +38,6 @@ void XrSetProjection(bool on);
 
 // Lab: milliseconds spent in XrSubmit since the last call, the part of it spent waiting (fence, swapchain image), and calls.
 void XrSubmitCost(double* totalMs, double* waitMs, int* count);
+void XrSubmitStages(char* out, size_t n, int count);
+void XrSetEndOnWorker(int on);
+double XrEndFrameMs();  // total ms in xrEndFrame since the last call, any thread

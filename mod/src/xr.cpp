@@ -184,6 +184,8 @@ static void PollEvents() {
   }
 }
 
+static bool g_endPending;   // under g_frameLock
+static void EndPendingLocked();
 static DWORD WINAPI Worker(void*) {
   for (;;) {
     PollEvents();
@@ -203,9 +205,14 @@ static DWORD WINAPI Worker(void*) {
       g_frameTime = fs.predictedDisplayTime;
     }
     // Wait for the Present thread to end it. If the game is late, end it empty so the runtime keeps going.
-    if (WaitForSingleObject(g_frameEnded, (DWORD)(fs.predictedDisplayPeriod / 1000000 * 2 + 5)) != WAIT_OBJECT_0) {
+    DWORD wr = WaitForSingleObject(g_frameEnded, (DWORD)(fs.predictedDisplayPeriod / 1000000 * 2 + 5));
+    if (wr == WAIT_OBJECT_0) {
       std::lock_guard<std::mutex> l(g_frameLock);
-      if (g_frameOpen) {
+      if (g_endPending) EndPendingLocked();
+    } else {
+      std::lock_guard<std::mutex> l(g_frameLock);
+      if (g_endPending) EndPendingLocked();
+      else if (g_frameOpen) {
         XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
         ei.displayTime = g_frameTime;
         ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
@@ -411,7 +418,34 @@ static void PlaceScreen(XrTime t) {
 }
 
 static std::atomic<int64_t> g_subTicks{0}, g_subWaitTicks{0};
+static std::atomic<int64_t> g_endTicks{0};
+// xrEndFrame on SteamVR waits for the GPU (measured 6.3 ms per frame on the game's Present thread, 2026-12-05).
+// So the Present thread only copies the eyes and fills these; the worker thread calls xrEndFrame.
+static XrCompositionLayerQuad g_endQuad[2], g_endMenu;
+static XrCompositionLayerProjection g_endProj;
+static XrCompositionLayerProjectionView g_endPv[2];
+static const XrCompositionLayerBaseHeader* g_endLayers[4];
+static XrFrameEndInfo g_endInfo;
+static std::atomic<int> g_endOnWorker{1};  // lab: 0 ends the frame on the Present thread as before
+static void EndPendingLocked() {
+  LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
+  XrResult r = p_xrEndFrame(g_sess, &g_endInfo);
+  QueryPerformanceCounter(&t1); g_endTicks += t1.QuadPart - t0.QuadPart;
+  g_endPending = false;
+  if (XR_FAILED(r)) { if (g_endFail++ < 5) Log("XR xrEndFrame %d", (int)r); }
+  else ++g_submitted;
+}
+void XrSetEndOnWorker(int on) { g_endOnWorker = on; Log("XR end frame on the %s thread", on ? "XR worker" : "Present"); }
+double XrEndFrameMs() { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return g_endTicks.exchange(0) * 1000.0 / f.QuadPart; }
 static std::atomic<int> g_subCount{0};
+static std::atomic<int64_t> g_stage[5];  // acquire+wait, record+execute, release, end frame, menu
+static const char* kStage[5] = {"acquire", "copy", "release", "end frame", "menu"};
+struct StageTimer { int i; LARGE_INTEGER t0; StageTimer(int k) : i(k) { QueryPerformanceCounter(&t0); } ~StageTimer() { LARGE_INTEGER t; QueryPerformanceCounter(&t); g_stage[i] += t.QuadPart - t0.QuadPart; } };
+void XrSubmitStages(char* out, size_t n, int count) {
+  LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+  size_t o = 0; out[0] = 0;
+  for (int i = 0; i < 5; i++) { double ms = g_stage[i].exchange(0) * 1000.0 / f.QuadPart / (count ? count : 1); o += snprintf(out + o, o < n ? n - o : 0, "%s%s %.3f", i ? ", " : "", kStage[i], ms); }
+}
 void XrSubmitCost(double* totalMs, double* waitMs, int* count) {
   LARGE_INTEGER f; QueryPerformanceFrequency(&f);
   *totalMs = g_subTicks.exchange(0) * 1000.0 / f.QuadPart; *waitMs = g_subWaitTicks.exchange(0) * 1000.0 / f.QuadPart; *count = g_subCount.exchange(0);
@@ -440,10 +474,10 @@ void XrSubmit(void* leftEye, void* rightEye) {
   uint32_t idx[2] = {};
   for (int e = 0; e < 2; e++) {
     XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    p_xrAcquireSwapchainImage(g_chain[e], &ai, &idx[e]);
+    { StageTimer stA(0); p_xrAcquireSwapchainImage(g_chain[e], &ai, &idx[e]); }
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wi.timeout = 100000000;
-    { WaitTimer wt; p_xrWaitSwapchainImage(g_chain[e], &wi); }
+    { StageTimer stA(0); WaitTimer wt; p_xrWaitSwapchainImage(g_chain[e], &wi); }
     ID3D12Resource* dst = g_images[e][idx[e]].texture;
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -460,20 +494,21 @@ void XrSubmit(void* leftEye, void* rightEye) {
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
     list->ResourceBarrier(1, &b);
   }
-  XrCompositionLayerQuad menuLayer;
-  bool menuOn = g_menuVisible && MenuRecord(list, t, &menuLayer);
-  list->Close();
+  XrCompositionLayerQuad& menuLayer = g_endMenu;
+  bool menuOn;
+  { StageTimer stM(4); menuOn = g_menuVisible && MenuRecord(list, t, &menuLayer); }
+  { StageTimer stC(1); list->Close();
   ID3D12CommandList* lists[] = {list};
-  g_queue->ExecuteCommandLists(1, lists);
+  g_queue->ExecuteCommandLists(1, lists); }
   g_slotFence[s] = ++g_fenceValue;
   g_queue->Signal(g_fence, g_slotFence[s]);
   for (int e = 0; e < 2; e++) {
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    p_xrReleaseSwapchainImage(g_chain[e], &ri);
+    StageTimer stR(2); p_xrReleaseSwapchainImage(g_chain[e], &ri);
   }
   // One quad per eye, same place, each seen by one eye only: a stereo screen in the room.
-  XrCompositionLayerQuad quad[2];
-  const XrCompositionLayerBaseHeader* layers[3];
+  XrCompositionLayerQuad* quad = g_endQuad;
+  const XrCompositionLayerBaseHeader** layers = g_endLayers;
   float width = g_screenWidth;
   for (int e = 0; e < 2; e++) {
     quad[e] = {XR_TYPE_COMPOSITION_LAYER_QUAD};
@@ -485,8 +520,8 @@ void XrSubmit(void* leftEye, void* rightEye) {
     quad[e].size = {width, width * (float)g_h / (float)g_w};
     layers[e] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&quad[e]);
   }
-  XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-  XrCompositionLayerProjectionView pv[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+  XrCompositionLayerProjection& proj = g_endProj; proj = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+  XrCompositionLayerProjectionView* pv = g_endPv; pv[0] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}; pv[1] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
   bool useProj = false;
   if (g_projection.load()) {
     std::lock_guard<std::mutex> vl(g_viewLock);
@@ -504,18 +539,17 @@ void XrSubmit(void* leftEye, void* rightEye) {
       useProj = true;
     }
   }
-  XrFrameEndInfo ei{XR_TYPE_FRAME_END_INFO};
+  XrFrameEndInfo& ei = g_endInfo; ei = {XR_TYPE_FRAME_END_INFO};
   ei.displayTime = t;
   ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
   ei.layerCount = useProj ? 1 : 2;
   if (menuOn) layers[ei.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menuLayer);  // last, so on top
   ei.layers = layers;
-  XrResult r = p_xrEndFrame(g_sess, &ei);
   g_frameOpen = false;
+  g_endPending = true;
+  if (!g_endOnWorker) EndPendingLocked();
   l.unlock();
   SetEvent(g_frameEnded);
-  if (XR_FAILED(r)) { if (g_endFail++ < 5) Log("XR xrEndFrame %d", (int)r); }
-  else ++g_submitted;
 }
 
 void XrStats() {
