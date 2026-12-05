@@ -150,7 +150,16 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
-static std::atomic<int> g_orderLog{0};          // lab: log the order of head read, camera, eye copy and submit for n submits
+static std::atomic<int> g_orderLog{0};
+// Pose pairing (build 8): each picture goes to the headset with the head pose it was drawn with. The eye cameras of a
+// frame are kept in a ring by camera sequence; when the right eye's copy is recorded, the sequence it was drawn with
+// (newest minus g_pairLag) is noted, and the submit at that frame's Present sends that pair. Without it, a game that
+// runs ahead of its Present (GPU bound, below the headset rate) sent the next frame's pose with a picture (2026-12-05).
+struct DrawnPair { float pose[2][7]; float tan[2][4]; };
+static DrawnPair g_pairRing[16], g_pairPending;
+static std::atomic<uint32_t> g_camSeq{0}, g_copySeq{0};
+static std::atomic<int> g_pairMode{1}, g_pairLag{0};
+static std::mutex g_pairLock;          // lab: log the order of head read, camera, eye copy and submit for n submits
 static std::atomic<int> g_hud3d{0};       // 0: the game's HUD is hidden while you play in the 3D world (it would follow your head), 1: shown
 static std::atomic<int> g_stateScreen{1}; // the current gameplay state is a menu, loading or video state (from the table below)   // what Auto picks now (1 = screen), set by the detector
 static std::atomic<int> g_panelNow{0};    // this frame
@@ -324,6 +333,10 @@ static bool UiSkip(int mode, int eye) { return mode == 4 || (mode == 3 && eye > 
 // so it rides along with your head; hide it there unless the player turns it on. Menus and pause go to the fixed screen (Auto).
 // In a menu state with the picture forced to 3D world the UI still draws, or the menu could not be used.
 static bool UiHide3D() { return g_vrOn && !g_panelNow && !g_hud3d && !g_stateScreen; }
+// Steve, 2026-12-05 (build 7 test): in the 3D world every piece of the game's UI goes on the fixed panel (HUD, pause and
+// other menus, loading screens, videos), never on the head, and nothing switches to the flat screen. True while the
+// 3D world is shown and the HUD is not set to follow the head.
+static bool UiOnPanel3D() { return g_vrOn && !g_panelNow && !g_hud3d; }
 static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
   int eye = (t_menuCalls++ & 1) ? 2 : 1;  // measured: first call of each pair draws the left eye
   int sfo = g_slotFindOff.exchange(-1);
@@ -332,7 +345,7 @@ static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void
       for (int k = 0; k < 6; k++) { uint8_t* o = (uint8_t*)q[k]; if (Readable(o, 0x40)) { uint64_t* r = (uint64_t*)o; Log("UISLOT  [%d] %p: %llx %llx %llx %llx %llx %llx %llx %llx", k, o, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); } } Log("UISLOT eye %d slot %p, scanning slot+eye*0x7570+0x%X", se, slot, sfo); CaptureFindRt(slot + se * 0x7570 + sfo, g_slotFindDepth); } }
   if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
   if (UiSkip(g_uiSkipMenu, eye) || t_skipEyeUi) return;
-  int how = HudEnter(eye, UiHide3D(), "menus");
+  int how = HudEnter(eye, UiOnPanel3D(), !g_stateScreen, "menus");
   if (how) g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
   HudLeave(how, "menus");
 }
@@ -340,7 +353,7 @@ static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void
   int eye = (t_hudCalls++ & 1) ? 2 : 1;
   if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
   if (UiSkip(g_uiSkipHud, eye) || t_skipEyeUi) return;
-  int how = HudEnter(eye, UiHide3D(), "HUD");
+  int how = HudEnter(eye, UiOnPanel3D(), !g_stateScreen, "HUD");
   if (how) g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
   HudLeave(how, "HUD");
 }
@@ -760,7 +773,10 @@ static void OverrideEye(int eye, uint8_t* rec) {
   alignas(16) float off[4] = {g_symX ? 0.f : g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
   float drawn[7] = {qe[0], qe[1], qe[2], qe[3], g_headPose[v][4], g_headPose[v][5], g_headPose[v][6]};
-  XrSetDrawnView(v, drawn, t);
+  if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
+  std::lock_guard<std::mutex> pl(g_pairLock);
+  memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
+  if (v == 1) { uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
 }
 
 
@@ -829,10 +845,15 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 
 // ---------------- VR start ----------------
 void EyeCopyNote(int eye) {
+  if (eye == 1) g_copySeq = g_camSeq.load() - (uint32_t)g_pairLag.load();
   if (g_orderLog > 0) Log("ORDER eye copy %d recorded, game frame %u, thread %u", eye, g_gameFrameNo.load(), GetCurrentThreadId());
 }
 static void SubmitEyes(void* l, void* r) {
-  if (g_orderLog > 0) { g_orderLog--; Log("ORDER submit, game frame %u, thread %u", g_gameFrameNo.load(), GetCurrentThreadId()); }
+  if (g_orderLog > 0) { g_orderLog--; Log("ORDER submit, game frame %u, thread %u, pair %u of %u", g_gameFrameNo.load(), GetCurrentThreadId(), g_copySeq.load(), g_camSeq.load()); }
+  if (g_pairMode) {
+    DrawnPair d; { std::lock_guard<std::mutex> pl(g_pairLock); d = g_pairRing[g_copySeq.load() & 15]; }
+    for (int e = 0; e < 2; e++) XrSetDrawnView(e, d.pose[e], d.tan[e]);
+  }
   if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u | right-eye camera calls since last submit %d, last at game frame %u, thread %u, submit thread %u", (int)g_drawnSign, g_gameFrameNo.load(), g_ovCalls.exchange(0), g_ovFrame.load(), g_ovTid.load(), GetCurrentThreadId()); }
   if (g_submitOn) XrSubmit(l, r);
 }
@@ -922,6 +943,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
   else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
   else if (c == "orderlog") { g_orderLog = atoi(arg); }
+  else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
