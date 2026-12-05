@@ -198,8 +198,11 @@ static bool g_endPending;   // under g_frameLock
 // Pacing (RiftApartVR's XrPaceWait): the game starts each frame when the worker's xrWaitFrame returns, so the game's frames
 // run on the headset's beat instead of the game's own 72 Hz clock, which drifts against it and made every frame late.
 static std::atomic<uint64_t> g_waitSeq{0};
+static std::atomic<int64_t> g_waitTime{0};  // predictedDisplayTime of the latest xrWaitFrame, set before the game is released
 static HANDLE g_waitEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 static std::atomic<int> g_pace{1};
+static std::atomic<int> g_predictAdd{0};  // lab: extra periods of prediction when paced
+void XrSetPredictAdd(int n) { g_predictAdd = n; Log("XR paced prediction: latest wait display time + %d periods", n); }
 static std::atomic<int64_t> g_readyTicks{0}; static std::atomic<int> g_readyN{0};  // xrBeginFrame to the game's picture being ready (SteamVR counts this as app CPU time)
 static std::atomic<int64_t> g_paceTicks{0};
 void XrSetPace(int on) { g_pace = on; Log("XR pace the game on xrWaitFrame %d", on); }
@@ -224,7 +227,7 @@ static DWORD WINAPI Worker(void*) {
     XrFrameState fs{XR_TYPE_FRAME_STATE};
     if (XR_FAILED(p_xrWaitFrame(g_sess, &wi, &fs))) { Sleep(5); continue; }
     g_periodNs = fs.predictedDisplayPeriod;
-    ++g_waitSeq; SetEvent(g_waitEvent);
+    g_waitTime = fs.predictedDisplayTime; ++g_waitSeq; SetEvent(g_waitEvent);
     if (fs.predictedDisplayPeriod > 0) { int64_t mp = g_minPeriodNs.load(); if (!mp || fs.predictedDisplayPeriod < mp) { g_minPeriodNs = fs.predictedDisplayPeriod; Log("XR headset rate %.2f Hz (frame period %.3f ms)", 1e9 / (double)fs.predictedDisplayPeriod, fs.predictedDisplayPeriod / 1e6); } }
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
     XrResult r = p_xrBeginFrame(g_sess, &bi);
@@ -681,7 +684,10 @@ bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
   if (!t) return false;
   XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
   li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-  li.displayTime = t + g_periodNs.load();  // the eyes drawn now are shown about one frame later
+  // Paced: the game frame starts when xrWaitFrame returns and its picture is ready about one period later, in time for
+  // that frame's display time. Read here before the worker's xrBeginFrame sets g_frameTime, the old t + period could be
+  // one frame early or right, at random (a jitter in the predicted head pose).
+  li.displayTime = g_pace && g_waitTime ? (XrTime)g_waitTime.load() + g_predictAdd.load() * g_periodNs.load() : t + g_periodNs.load();
   li.space = g_local;
   XrViewState vs{XR_TYPE_VIEW_STATE};
   XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};

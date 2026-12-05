@@ -31,6 +31,7 @@ float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();
 void XrPaceWait();
+void XrSetPredictAdd(int n);
 void XrSetPace(int on);
 int XrPaceOn();
 double XrPaceMs();

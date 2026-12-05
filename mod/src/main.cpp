@@ -46,7 +46,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 8 (2026-12-05)";
+static const char* kBuild = "build 9 (2026-12-05)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -149,6 +149,8 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 // 2026-12-04, STANDARDS.md "Phase 1: build 1" item 12). Both eyes from the game's own camera with no eye distance.
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
+static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
+static std::atomic<float> g_sharpen{-1.f};
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
 static std::atomic<int> g_orderLog{0};
 // Pose pairing (build 8): each picture goes to the headset with the head pose it was drawn with. The eye cameras of a
@@ -423,6 +425,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     }
   }
   if (g_vrOn) XrPaceWait();
+  if (g_vrOn && g_base && g_sharpen >= 0) *(float*)(g_base + 0x8CA6750) = g_sharpen;
   ++g_gameFrameNo;
   { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
@@ -615,6 +618,9 @@ static void EffectsOff() {
   if (!g_base) return;
   uint8_t* mb = (uint8_t*)(g_base + 0x8CA69C0); uint8_t* ca = (uint8_t*)(g_base + 0x8455FC8);
   int32_t* bl = (int32_t*)(g_base + 0x8455F90); uint8_t* ao = (uint8_t*)(g_base + 0x848AFF9);
+  uint8_t* vg = (uint8_t*)(g_base + 0x8CA6B80); uint8_t* dof = (uint8_t*)(g_base + 0x8CA6899);
+  Log("FX vignette %d -> 0, depth of field %d -> 0, sharpening global reads %d / %.3f", *vg, *dof, *(int32_t*)(g_base + 0x8CA6750), *(float*)(g_base + 0x8CA6750));
+  *vg = 0; *dof = 0;
   Log("FX VR-unfriendly effects off: motion blur %d -> 0, chromatic aberration %d -> 0, bloom %d -> 0, ambient occlusion %d -> 0 (SSR global not found, film grain not in this game)",
       *mb, *ca, *bl, *ao);
   *mb = 0; *ca = 0; *bl = 0; *ao = 0;
@@ -651,6 +657,7 @@ static void HeadForFrame() {
   static int seenRecenter = -1;
   int rc = XrRecenterCount();
   if (rc != seenRecenter) { seenRecenter = rc; g_recenterHead = 1; }
+  if (g_recenterHead.load()) g_camLockGrab = 1;
   if (g_recenterHead.exchange(0)) {
     for (int i = 0; i < 3; i++) g_origin[i] = (g_headPose[0][4 + i] + g_headPose[1][4 + i]) * 0.5f;
     float f[3], fw[3] = {0, 0, -1}; QRot(g_headPose[0], fw, f);
@@ -672,6 +679,10 @@ static std::atomic<float> g_poseTestDeg{0};
 static std::atomic<int> g_poseTestMode{0}, g_poseTestLog{0};
 static std::atomic<int> g_drawnSign{0};
 
+// Lab, Steve 2026-12-05 "the world weaves and flows": camtrace n logs the game camera for n frames (position, axes,
+// logic steps, interpolation); camlock 1 keeps the game camera's rotation fixed (taken when turned on or at recenter),
+// so only its position follows Rayman and the world can no longer turn around you.
+static float g_lockR[3], g_lockU[3], g_lockB[3];
 static std::atomic<int> g_ovCalls{0}; static std::atomic<uint32_t> g_ovFrame{0}; static std::atomic<uint32_t> g_ovTid{0};
 static void OverrideEye(int eye, uint8_t* rec) {
   int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
@@ -687,6 +698,18 @@ static void OverrideEye(int eye, uint8_t* rec) {
   // Centre of the engine's two eyes = the game camera: undo the engine's own sideways eye offset.
   float half = (eye == 1 ? 1.f : -1.f) * (g_eyeDist ? *g_eyeDist : 0.f) * 0.5f;
   float C[3] = {m[12] + R[0] * half, m[13] + R[1] * half, m[14] + R[2] * half};
+  if (v == 0 && g_camTrace > 0) {
+    g_camTrace--;
+    LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
+    uint8_t* fw = g_fwSingleton ? *g_fwSingleton : nullptr;
+    Log("CAMTRACE t %.3f frame %u steps %d interp %.3f | C %.4f %.4f %.4f | R %.5f %.5f %.5f | U %.5f %.5f %.5f | B %.5f %.5f %.5f",
+        tq.QuadPart * 1000.0 / g_qpf.QuadPart, g_gameFrameNo.load(), fw ? *(int*)(fw + 0xC0) : -1, fw ? *(float*)(fw + 0xD8) : -1.f,
+        C[0], C[1], C[2], R[0], R[1], R[2], U[0], U[1], U[2], B[0], B[1], B[2]);
+  }
+  if (g_camLock) {
+    if (g_camLockGrab.exchange(0)) { memcpy(g_lockR, R, sizeof R); memcpy(g_lockU, U, sizeof U); memcpy(g_lockB, B, sizeof B); Log("CAM rotation locked"); }
+    memcpy(R, g_lockR, sizeof R); memcpy(U, g_lockU, sizeof U); memcpy(B, g_lockB, sizeof B);
+  }
   // Head pose relative to the recentred origin, yaw removed.
   float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
   float d[3] = {hp[v][4] - g_origin[0], hp[v][5] - g_origin[1], hp[v][6] - g_origin[2]};
@@ -957,6 +980,10 @@ static void HandleCommand(const std::string& line) {
   else if (c == "orderlog") { g_orderLog = atoi(arg); }
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
+  else if (c == "camtrace") { g_camTrace = atoi(arg); }
+  else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
+  else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
+  else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
   else if (c == "pace") { XrSetPace(atoi(arg)); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
