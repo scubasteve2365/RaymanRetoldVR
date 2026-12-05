@@ -410,7 +410,16 @@ static void PlaceScreen(XrTime t) {
   Log("XR screen placed %.2f m ahead, yaw %.1f deg", d, yaw * 57.2958f);
 }
 
+static std::atomic<int64_t> g_subTicks{0}, g_subWaitTicks{0};
+static std::atomic<int> g_subCount{0};
+void XrSubmitCost(double* totalMs, double* waitMs, int* count) {
+  LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+  *totalMs = g_subTicks.exchange(0) * 1000.0 / f.QuadPart; *waitMs = g_subWaitTicks.exchange(0) * 1000.0 / f.QuadPart; *count = g_subCount.exchange(0);
+}
+struct SubTimer { LARGE_INTEGER t0; SubTimer() { QueryPerformanceCounter(&t0); } ~SubTimer() { LARGE_INTEGER t; QueryPerformanceCounter(&t); g_subTicks += t.QuadPart - t0.QuadPart; ++g_subCount; } };
+struct WaitTimer { LARGE_INTEGER t0; WaitTimer() { QueryPerformanceCounter(&t0); } ~WaitTimer() { LARGE_INTEGER t; QueryPerformanceCounter(&t); g_subWaitTicks += t.QuadPart - t0.QuadPart; } };
 void XrSubmit(void* leftEye, void* rightEye) {
+  SubTimer st;
   std::unique_lock<std::mutex> l(g_frameLock);
   if (!g_frameOpen) return;
   XrTime t = g_frameTime;
@@ -418,6 +427,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   // Wait for this slot's last copies before reusing its allocator.
   int s = g_slot; g_slot = (g_slot + 1) % 3;
   if (g_fence->GetCompletedValue() < g_slotFence[s]) {
+    WaitTimer wt;
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_fence->SetEventOnCompletion(g_slotFence[s], ev);
     WaitForSingleObject(ev, 100);
@@ -433,7 +443,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
     p_xrAcquireSwapchainImage(g_chain[e], &ai, &idx[e]);
     XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     wi.timeout = 100000000;
-    p_xrWaitSwapchainImage(g_chain[e], &wi);
+    { WaitTimer wt; p_xrWaitSwapchainImage(g_chain[e], &wi); }
     ID3D12Resource* dst = g_images[e][idx[e]].texture;
     D3D12_RESOURCE_BARRIER b{};
     b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;

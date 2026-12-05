@@ -35,3 +35,6 @@ void XrStats();
 bool XrLocateEyes(float pose[2][7], float tans[2][4]);
 // Projection layer with the poses the eyes were drawn with (camera from the headset), or the stereo screen quads.
 void XrSetProjection(bool on);
+
+// Lab: milliseconds spent in XrSubmit since the last call, the part of it spent waiting (fence, swapchain image), and calls.
+void XrSubmitCost(double* totalMs, double* waitMs, int* count);

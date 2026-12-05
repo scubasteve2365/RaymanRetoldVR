@@ -45,7 +45,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 5 (2026-12-04)";
+static const char* kBuild = "build 6 dev (2026-12-05)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -209,6 +209,9 @@ static void LogState(uint8_t* app) {
         *(float*)(fw + 0xD8), *(float*)(fw + 0xDC));
 }
 
+static std::atomic<int> g_submitOn{1};  // lab: 0 skips the copy to the headset (eyes still copied out)
+static int64_t g_modTicks;                // the mod's own time in FrameHook, this tick window
+static void LogGameSettingsIfChanged();
 static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   uint8_t* app = (uint8_t*)appv;
   LARGE_INTEGER now; QueryPerformanceCounter(&now);
@@ -239,8 +242,10 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
   if (g_scrWriteOn && g_screenSize) *g_screenSize = g_scrWrite;
   ApplyPokes();
+  LARGE_INTEGER pre; QueryPerformanceCounter(&pre); g_modTicks += pre.QuadPart - now.QuadPart;
 
   uint64_t r = g_origFrame(appv, a2, a3, a4);
+  LARGE_INTEGER post; QueryPerformanceCounter(&post);
 
   g_totalFrames++;
   if (g_autoVr && !g_vrStarted && g_totalFrames == 120) { g_vrStarted = true; Log("VR starting by itself"); CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr); }
@@ -269,6 +274,15 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
         s.hist[0], s.hist[1], s.hist[2], s.hist[3], speed, s.modeSeen, s.modeChanges, step, ts,
         s.frames ? s.rawSum / s.frames * 1000 : 0, s.rawMax * 1000, s.interpMin, s.interpMax,
         app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f, g_totalFrames);
+    {
+      LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
+      double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
+      Log("MODCOST per frame: frame hook %.3f ms, headset submit %.3f ms (of it waiting %.3f ms) over %d submits | game frame %.2f ms",
+          s.frames ? g_modTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0, subN ? subMs / subN : 0, subN ? waitMs / subN : 0, subN,
+          s.frames ? el * 1000.0 / s.frames : 0);
+      g_modTicks = 0;
+      LogGameSettingsIfChanged();
+    }
     if (g_vrOn) {
       unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
       Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
@@ -407,6 +421,17 @@ static void EffectsOff() {
   Log("FX VR-unfriendly effects off: motion blur %d -> 0, chromatic aberration %d -> 0, bloom %d -> 0, ambient occlusion %d -> 0 (SSR global not found, film grain not in this game)",
       *mb, *ca, *bl, *ao);
   *mb = 0; *ca = 0; *bl = 0; *ao = 0;
+}
+static void LogGameSettingsIfChanged() {
+  if (!g_base) return;
+  static int32_t last[12]; static bool have;
+  const uint32_t rv[12] = {0x8469A04, 0x8469A08, 0x8CAE4B8, 0x8A81B81, 0x8452850, 0x848AFF9, 0x8CA6899, 0x8CA69C0, 0x8455FC8, 0x8455F90, 0x8CA6B80, 0x836223C};
+  const bool byte_[12] = {0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0};
+  int32_t now[12];
+  for (int i = 0; i < 12; i++) now[i] = byte_[i] ? *(uint8_t*)(g_base + rv[i]) : *(int32_t*)(g_base + rv[i]);
+  if (have && !memcmp(now, last, sizeof now)) return;
+  bool first = !have; have = true; memcpy(last, now, sizeof now);
+  if (!first) LogGameSettings();
 }
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
@@ -590,7 +615,7 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 }
 
 // ---------------- VR start ----------------
-static void SubmitEyes(void* l, void* r) { XrSubmit(l, r); }
+static void SubmitEyes(void* l, void* r) { if (g_submitOn) XrSubmit(l, r); }
 static DWORD WINAPI VrStartThread(void*) {
   for (int i = 0; i < 600 && !CaptureReady(); i++) Sleep(100);
   if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
@@ -660,6 +685,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uikill") { CaptureUiKill(atoi(arg)); Log("CMD ui kill %d", atoi(arg)); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
+  else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
+  else if (c == "eyecopy") { CaptureEyes(atoi(arg) != 0, SubmitEyes); }
   else if (c == "fxoff") { EffectsOff(); }
   else if (c == "symx") { g_symX = atoi(arg); Log("CMD equal left and right view halves, eyes turned: %d", (int)g_symX); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
