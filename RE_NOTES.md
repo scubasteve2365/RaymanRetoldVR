@@ -233,3 +233,13 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 **HUD in the 3D world, build 6**: both UI drawers are skipped while the picture is 3D world and the state is a play state (screen 0 in the table), unless the menu row "Game HUD in 3D" is Shown. Menus, pause, loading and videos go to the fixed screen by Auto. Not verified live yet (Steam stopped launching the game at 01:37, see below).
 
 **Launch notes**: the first launch after `steamvr_off` exited right after the EXE line twice (01:13, 01:21): the Ubisoft Connect start race that `tools\launch.py` already retries. Use launch.py. At 01:37 Steam stopped at "LaunchApp waiting for user response to ShowInterstitials" with no window shown, and the Steam window does not open (steam://open/main does nothing). Not restarted by the lab.
+
+### Build 6, UI probes and test (2026-12-05 09:25 to 09:46, buildid 26720422)
+
+- The game draws its UI in `Gfx_ViewHelper::RenderUIEarly` (0x40C1620), not RenderUI: byte 0x845C63E reads 1, so the +0x160 drawers run there with `*(0x8CAA180)+0x2AD0` as their context. RenderUI (hooked at 0x40C1C90) never draws the UI, so the slot+0x3466E flag does nothing. Writing 0x845C63E = 0 (force the late path) made the game exit at once: do not.
+- Clear probe (ClearRenderTargetView + CreateRenderTargetView hooks, now only with env RRVR_CLEAR_PROBE): per eye the game clears 3068x1726 targets (formats 42, 28, 62, 61) to 0,0,0,0 and 2608x1467 f49, 5216x2934 f28 (the eye output), 3068x1726 f10 to 0,0,0,1. The 3068x1726 RGBA8 one copied out is a G-buffer (normals), not UI (`snaps\u1.png`). No output-sized target cleared to transparent: no separate UI picture found. The UI looks drawn straight onto the eye output.
+- Copying a UAV / simultaneous-access target (5216x2934 f28, flags 0x24) with a RENDER_TARGET barrier crashed the game.
+- Per-eye pass data at slot + eye*0x7570 + 0x375C0 (OnDrawUI's "UI Normal" pass) holds floats (view data), not targets.
+- Build 6 tested in play on RigB: Auto goes 3D at state Default (09:44:01), no HUD in either eye (`snaps\play1.png`), PauseMenu goes to the fixed screen with the whole menu (`snaps\pause1.png`), back to 3D on resume. 72.00 fps, speed 1.0000, game frame 13.89 ms at fakehz 72.
+- RigA this morning (07:26) ran build 5, buildid 26720422 (same as RigB), upscaler quality 1, 72 Hz; 44 TICK windows from 48.9 to 72.0 fps, median 67.8.
+- Build 6 handed to RigA 09:46, deployed. version.dll sha256 7eb6ed53f701a98a.
