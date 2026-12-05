@@ -41,3 +41,5 @@ void XrSubmitCost(double* totalMs, double* waitMs, int* count);
 void XrSubmitStages(char* out, size_t n, int count);
 void XrSetEndOnWorker(int on);
 double XrEndFrameMs();  // total ms in xrEndFrame since the last call, any thread
+// The game UI panel: on, the UI picture is not premultiplied (lab), width as a share of the screen width.
+void XrSetUiPanel(int on, int unpremul, float widthScale);

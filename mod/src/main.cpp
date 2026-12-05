@@ -296,6 +296,7 @@ static std::atomic<int> g_uiSkipMenu{0}, g_uiSkipHud{0};  // 0 draw, 1 skip left
 static std::atomic<int> g_uiLog{0};
 static std::atomic<int> g_uiTarget{0};   // lab: write slot+0x3466E = 1 so RenderUI picks the global UI target (HOOK_MAP 8 probe 4)
 static thread_local int t_menuCalls, t_hudCalls;
+static thread_local bool t_skipEyeUi;
 static uint8_t* UiSlot(uint8_t* view) {
   // slot = *(view+0xFCB0) + frameSlot*0x4B6D0, frameSlot = *(int*)(view + 0xFCC4 + tls[0x1B1]*4), tls from gs:[0x58][*(exe+0x8D65780)]
   if (!Readable(view + 0xFCB0, 0x20)) return nullptr;
@@ -320,20 +321,39 @@ static bool UiSkip(int mode, int eye) { return mode == 4 || (mode == 3 && eye > 
 static bool UiHide3D() { return g_vrOn && !g_panelNow && !g_hud3d && !g_stateScreen; }
 static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
   int eye = (t_menuCalls++ & 1) ? 2 : 1;  // measured: first call of each pair draws the left eye
-  if (g_uiTarget) { uint8_t* slot = UiSlot((uint8_t*)a2); if (slot) slot[0x3466E] = 1;
-    static int told; if (told++ < 4) { uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); Log("UI target probe: view %p slot %p (eye field %d) global %p", a2, slot, slot ? *(int*)(slot + 0x4B5E0) : -9, g); } }
   if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipMenu, eye) || UiHide3D()) return;
+  if (UiSkip(g_uiSkipMenu, eye) || UiHide3D() || t_skipEyeUi) return;
   g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
 }
 static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
   int eye = (t_hudCalls++ & 1) ? 2 : 1;
   if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
-  if (UiSkip(g_uiSkipHud, eye) || UiHide3D()) return;
+  if (UiSkip(g_uiSkipHud, eye) || UiHide3D() || t_skipEyeUi) return;
   g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
 }
 static std::atomic<void*> g_webmLast{nullptr};
 static std::atomic<int> g_webmWidgets{0}, g_webmUploads{0};
+// Gfx_ViewHelper::RenderUI (0x40C1C90), once per eye: picks the UI's target (0x4072770) before any drawer runs.
+// slot+0x3466E == 1 makes it pick the engine's global UI target instead of the eye picture (HOOK_MAP 8, probe 4).
+using RenderUiFn = void(__fastcall*)(void*);
+static RenderUiFn g_origRenderUI;
+static thread_local int t_renderUiCalls;
+static void __fastcall HookRenderUI(void* job) {
+  int mode = g_uiTarget;  // 1: both eyes to the global target, 2: left eye only (right eye draws no UI)
+  int eye = (t_renderUiCalls++ & 1) ? 2 : 1;
+  uint8_t* view = Readable((uint8_t*)job + 8, 8) ? *(uint8_t**)((uint8_t*)job + 8) : nullptr;
+  uint8_t* slot = (mode && view) ? UiSlot(view) : nullptr;
+  uint8_t old = 0;
+  if (slot) {
+    int se = *(int*)(slot + 0x4B5E0); if (se == 1 || se == 2) eye = se;
+    old = slot[0x3466E]; slot[0x3466E] = 1;
+    static int told; if (told++ < 6) Log("UI RenderUI job %p view %p slot %p eye %d flag was %d, slot+0x140 %p", job, view, slot, eye, old, *(void**)(slot + 0x140));
+  }
+  t_skipEyeUi = (mode == 2 && eye == 2);
+  g_origRenderUI(job);
+  t_skipEyeUi = false;
+  if (slot) slot[0x3466E] = old;
+}
 static void __fastcall HookWebm(void* impl) {
   ++g_videoFrames; ++g_webmUploads;
   if (g_webmLast.exchange(impl) != impl) ++g_webmWidgets;  // changes of uploader: about 0 with one widget, high with several
@@ -821,6 +841,9 @@ static void HandleCommand(const std::string& line) {
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
   else if (c == "uiskip") { int a1 = 0, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_uiSkipMenu = a1; g_uiSkipHud = b1; Log("CMD skip UI: menus/video %d, HUD %d (0 draw, 1 left, 2 right, 3 both eyes, 4 always)", a1, b1); }
+  else if (c == "uifind") { int dep = arg[0] ? atoi(arg) : 3; uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + 0xD98, dep); else Log("UIFIND global UI owner is null"); }
+  else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
+  else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
   else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
@@ -993,6 +1016,9 @@ static DWORD WINAPI StartThread(void*) {
     Sig sUi{"UI_ONDRAWUI_ENTRY_AREA", "48 89 D9 31 D2 E8 ?? ?? ?? ?? 44 8B B7 70 03 00 00 4D 85 F6 74 2C", 0x3FB9216};
     Sig sSb{"SB_ONDRAWUI_BODY", "8B 84 87 C4 FC 00 00 48 8B 8F B0 FC 00 00 48 69 C0 D0 B6 04 00 48 01 C1 48 81 C1 78 45 03 00 E8 ?? ?? ?? ?? 44 8B 63 10 41 83 FC FF", 0xC76764};
     Sig sWb{"WEBM_UPDATE_FRAME", "80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32", 0x4130A36};
+    Sig sRu{"UI_RENDERUI_GET_TARGET", "49 8B 4E 08 C6 44 24 20 00 48 8D 54 24 60 4C 8D 84 24 B0 00 00 00 41 B1 01 C5 F8 77 E8 ?? ?? ?? ??", 0x40C1D86};
+    uint8_t* ru = FindOnce(sRu);
+    if (ru && ru - g_base == 0x40C1D86 && RipTarget(ru + 29, ru + 33) == g_base + 0x4072770) { void* f = g_base + 0x40C1C90; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderUI, (void**)&g_origRenderUI); Log("HOOK RenderUI exe+40C1C90: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     uint8_t* u = FindOnce(sUi); uint8_t* s = FindOnce(sSb); uint8_t* w = FindOnce(sWb);
     if (u && u - g_base == 0x3FB9216) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     if (s && s - g_base == 0xC76764) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }

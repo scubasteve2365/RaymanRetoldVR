@@ -18,6 +18,7 @@
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D12
 #include <openxr/openxr.h>
+#include "capture.h"
 #include <openxr/openxr_platform.h>
 #include "xr.h"
 
@@ -43,6 +44,7 @@ XRFN(xrEndFrame)
 XRFN(xrLocateViews)
 XRFN(xrEnumerateSwapchainFormats)
 XRFN(xrCreateSwapchain)
+XRFN(xrDestroySwapchain)
 XRFN(xrEnumerateSwapchainImages)
 XRFN(xrAcquireSwapchainImage)
 XRFN(xrWaitSwapchainImage)
@@ -135,7 +137,7 @@ bool XrInit(const wchar_t* dir) {
       !Fn("xrLocateSpace", p_xrLocateSpace) || !Fn("xrPollEvent", p_xrPollEvent) || !Fn("xrBeginSession", p_xrBeginSession) ||
       !Fn("xrEndSession", p_xrEndSession) || !Fn("xrRequestExitSession", p_xrRequestExitSession) || !Fn("xrWaitFrame", p_xrWaitFrame) ||
       !Fn("xrBeginFrame", p_xrBeginFrame) || !Fn("xrEndFrame", p_xrEndFrame) || !Fn("xrLocateViews", p_xrLocateViews) ||
-      !Fn("xrEnumerateSwapchainFormats", p_xrEnumerateSwapchainFormats) || !Fn("xrCreateSwapchain", p_xrCreateSwapchain) ||
+      !Fn("xrEnumerateSwapchainFormats", p_xrEnumerateSwapchainFormats) || !Fn("xrCreateSwapchain", p_xrCreateSwapchain) || !Fn("xrDestroySwapchain", p_xrDestroySwapchain) ||
       !Fn("xrEnumerateSwapchainImages", p_xrEnumerateSwapchainImages) || !Fn("xrAcquireSwapchainImage", p_xrAcquireSwapchainImage) ||
       !Fn("xrWaitSwapchainImage", p_xrWaitSwapchainImage) || !Fn("xrReleaseSwapchainImage", p_xrReleaseSwapchainImage) ||
       !Fn("xrGetD3D12GraphicsRequirementsKHR", p_xrGetD3D12GraphicsRequirementsKHR))
@@ -391,6 +393,62 @@ static bool MenuRecord(ID3D12GraphicsCommandList* list, XrTime t, XrCompositionL
   out->size = {mw, mw * h / (float)w};
   return true;
 }
+// ---- the game's own UI (HUD, menus, videos) on a room-fixed panel where the screen is, over the 3D world ----
+static std::atomic<int> g_uiPanel{0};         // 1: show the panel (set by main.cpp when the UI goes to its own target)
+static std::atomic<int> g_uiUnpremul{0};      // lab: 1 = the UI picture is not premultiplied
+static std::atomic<float> g_uiWidthScale{1.0f};
+static XrSwapchain g_uiChain = XR_NULL_HANDLE;
+static std::vector<XrSwapchainImageD3D12KHR> g_uiImages;
+static int g_uiChainW, g_uiChainH, g_uiChainFmt, g_uiFail;
+static XrCompositionLayerQuad g_endUi;
+void XrSetUiPanel(int on, int unpremul, float widthScale) { g_uiPanel = on; g_uiUnpremul = unpremul; g_uiWidthScale = widthScale; }
+static bool UiRecord(ID3D12GraphicsCommandList* list, XrCompositionLayerQuad* out) {
+  int w = 0, h = 0, fmt = 0;
+  ID3D12Resource* src = (ID3D12Resource*)CaptureUiTex(&w, &h, &fmt);
+  if (!src || g_uiFail > 3) return false;
+  if (g_uiChain && (w != g_uiChainW || h != g_uiChainH || fmt != g_uiChainFmt)) { p_xrDestroySwapchain(g_uiChain); g_uiChain = XR_NULL_HANDLE; }
+  if (!g_uiChain) {
+    XrSwapchainCreateInfo sc{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    sc.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT;
+    sc.format = fmt; sc.sampleCount = 1; sc.width = w; sc.height = h; sc.faceCount = 1; sc.arraySize = 1; sc.mipCount = 1;
+    XrResult r = p_xrCreateSwapchain(g_sess, &sc, &g_uiChain);
+    if (XR_FAILED(r)) { Log("UI panel swapchain %dx%d format %d failed %d", w, h, fmt, (int)r); g_uiChain = XR_NULL_HANDLE; g_uiFail++; return false; }
+    uint32_t n = 0;
+    p_xrEnumerateSwapchainImages(g_uiChain, 0, &n, nullptr);
+    g_uiImages.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_D3D12_KHR});
+    p_xrEnumerateSwapchainImages(g_uiChain, n, &n, reinterpret_cast<XrSwapchainImageBaseHeader*>(g_uiImages.data()));
+    g_uiChainW = w; g_uiChainH = h; g_uiChainFmt = fmt;
+    Log("UI panel swapchain %dx%d format %d", w, h, fmt);
+  }
+  uint32_t idx = 0;
+  XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+  p_xrAcquireSwapchainImage(g_uiChain, &ai, &idx);
+  XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO}; wi.timeout = 100000000;
+  p_xrWaitSwapchainImage(g_uiChain, &wi);
+  ID3D12Resource* dst = g_uiImages[idx].texture;
+  D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = dst;
+  b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  b.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+  list->ResourceBarrier(1, &b);
+  D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+  to.pResource = dst; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  from.pResource = src; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+  std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+  list->ResourceBarrier(1, &b);
+  XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+  p_xrReleaseSwapchainImage(g_uiChain, &ri);
+  *out = {XR_TYPE_COMPOSITION_LAYER_QUAD};
+  out->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT | (g_uiUnpremul ? XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT : 0);
+  out->space = g_local;
+  out->eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+  out->subImage.swapchain = g_uiChain;
+  out->subImage.imageRect = {{0, 0}, {w, h}};
+  out->pose = g_screenPose;
+  float uw = g_screenWidth * g_uiWidthScale;
+  out->size = {uw, uw * h / (float)w};
+  return true;
+}
 void XrRecenter() { g_recenter = true; }
 float XrScreenWidth() { return g_screenWidth; }
 float XrScreenDist() { return g_screenDist; }
@@ -424,7 +482,7 @@ static std::atomic<int64_t> g_endTicks{0};
 static XrCompositionLayerQuad g_endQuad[2], g_endMenu;
 static XrCompositionLayerProjection g_endProj;
 static XrCompositionLayerProjectionView g_endPv[2];
-static const XrCompositionLayerBaseHeader* g_endLayers[4];
+static const XrCompositionLayerBaseHeader* g_endLayers[5];
 static XrFrameEndInfo g_endInfo;
 static std::atomic<int> g_endOnWorker{1};  // lab: 0 ends the frame on the Present thread as before
 static void EndPendingLocked() {
@@ -497,6 +555,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   XrCompositionLayerQuad& menuLayer = g_endMenu;
   bool menuOn;
   { StageTimer stM(4); menuOn = g_menuVisible && MenuRecord(list, t, &menuLayer); }
+  bool uiOn = g_uiPanel && g_projection.load() && UiRecord(list, &g_endUi);
   { StageTimer stC(1); list->Close();
   ID3D12CommandList* lists[] = {list};
   g_queue->ExecuteCommandLists(1, lists); }
@@ -543,6 +602,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   ei.displayTime = t;
   ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
   ei.layerCount = useProj ? 1 : 2;
+  if (uiOn && useProj) layers[ei.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&g_endUi);
   if (menuOn) layers[ei.layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&menuLayer);  // last, so on top
   ei.layers = layers;
   g_frameOpen = false;

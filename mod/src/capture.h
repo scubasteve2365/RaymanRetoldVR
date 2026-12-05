@@ -30,3 +30,9 @@ bool CaptureResizeNow();
 // Probe: log every command list's render targets and draws for this many frames.
 void CaptureRtLog(int frames);
 void CaptureUiKill(int v);
+// Game UI panel: the resource the engine draws its separate UI into (state it rests in after the UI pass),
+// copied into our own texture after the right eye's copy each frame. CaptureUiTex gives that copy (COPY_SOURCE).
+void CaptureSetUi(void* res, int state);
+void* CaptureUiTex(int* w, int* h, int* fmt);
+// Probe: logs every pointer reachable from root (depth levels) that is a render target the game made a view for.
+void CaptureFindRt(void* root, int depth);
