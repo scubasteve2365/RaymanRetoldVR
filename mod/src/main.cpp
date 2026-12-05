@@ -45,7 +45,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 4 (2026-12-04)";
+static const char* kBuild = "build 5 dev (2026-12-04)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -333,6 +333,11 @@ static std::atomic<int> g_backSign{-1};     // +1: row 2 of the camera matrix po
 static std::atomic<int> g_fovHorizontal{1}; // the record's field of view is horizontal (1) or vertical (0); horizontal measured 2026-12-03 (object sizes vs a 90 x 90 view)
 static std::atomic<float> g_depth{1.0f};    // stage mode: eye offsets x Depth (Ori VR's Depth)
 static std::atomic<float> g_planeD{0.0f};   // stage mode: distance from the camera to the stage plane in game units (0 = where the view meets world z 0)
+// The record's sideways projection offset is not a plain frustum shift in this engine: it moves near and far things
+// by different amounts (measured 2026-12-04, buildid 26720422: tangents 1.5/0.5 moved a far object left and Rayman right).
+// So the full 3D view never uses it (g_symX 1): each eye is drawn with equal left and right halves, turned by an angle
+// the runtime is told. The up/down offset is a plain shift (measured: exactly 0.25 of the height for tangents 1.5/0.5).
+static std::atomic<int> g_symX{1};
 static std::atomic<int> g_offSignX{-1}, g_offSignY{-1};  // sign of the record's projection offset against (tanR - tanL) and (tanU - tanD)
 static float g_fakeHead[3];                 // lab: added to both eyes' offsets (metres, x right, y up, z back)
 static float g_lastPlaneD = 10.f;
@@ -393,6 +398,16 @@ static void LogGameSettings() {
   Log("GAMESET upscaler quality %d mode %d (upscaler type not read: its global is not the one in the map) | framegen %d | ray reconstruction %d | reflection probes %d | AO %d | DOF %d | motion blur %d | chromatic aberration %d | bloom %d | vignette %d | vsync %d",
       I(0x8469A04), I(0x8469A08), I(0x8CAE4B8), B(0x8A81B81), I(0x8452850), B(0x848AFF9), B(0x8CA6899), B(0x8CA69C0), B(0x8455FC8), I(0x8455F90), B(0x8CA6B80), I(0x836223C));
 }
+// Phase 1 item 4: the VR-unfriendly effects off at VR start, by writing the engine setting globals (HOOK_MAP section 5).
+// Players can turn motion blur back on in the game's menu. SSR: global not resolved. Film grain: not an engine setting.
+static void EffectsOff() {
+  if (!g_base) return;
+  uint8_t* mb = (uint8_t*)(g_base + 0x8CA69C0); uint8_t* ca = (uint8_t*)(g_base + 0x8455FC8);
+  int32_t* bl = (int32_t*)(g_base + 0x8455F90); uint8_t* ao = (uint8_t*)(g_base + 0x848AFF9);
+  Log("FX VR-unfriendly effects off: motion blur %d -> 0, chromatic aberration %d -> 0, bloom %d -> 0, ambient occlusion %d -> 0 (SSR global not found, film grain not in this game)",
+      *mb, *ca, *bl, *ao);
+  *mb = 0; *ca = 0; *bl = 0; *ao = 0;
+}
 static void HeadForFrame() {
   g_headValid = XrLocateEyes(g_headPose, g_headTan);
   if (!g_headValid) return;
@@ -445,6 +460,45 @@ static void OverrideEye(int eye, uint8_t* rec) {
                  qy[3] * q[1] - qy[0] * q[2] + qy[1] * q[3] + qy[2] * q[0],
                  qy[3] * q[2] + qy[0] * q[1] - qy[1] * q[0] + qy[2] * q[3],
                  qy[3] * q[3] - qy[0] * q[0] - qy[1] * q[1] - qy[2] * q[2]};
+  // The views: HUD convergence (see below) and, with g_symX, equal left and right halves plus a turn about the eye's up axis.
+  float t[4], turn = 0;
+  {
+    float ipd = 0;
+    for (int i = 4; i < 7; i++) { float dd = g_headPose[1][i] - g_headPose[0][i]; ipd += dd * dd; }
+    ipd = sqrtf(ipd);
+    float hc = g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f;
+    if (g_symX) {
+      // Each eye turned inward by atan(hc), so the pixels the game puts at the same place in both eyes (HUD, menus,
+      // videos) meet at HUD distance. Half width H covers the headset's own view of either eye after the turn.
+      float a = atanf(hc), H = 0;
+      for (int e = 0; e < 2; e++) {
+        float ae = e == 0 ? a : -a;  // left eye turned right
+        H = std::max(H, std::max(atanf(g_headTan[e][0]) + ae, atanf(g_headTan[e][1]) - ae));
+      }
+      t[0] = t[1] = tanf(H);
+      turn = v == 0 ? -a : a;  // rotation about up (+ turns left): left eye turns right
+    } else {
+      float cE = v == 0 ? hc : -hc;
+      float T = 0;
+      for (int e = 0; e < 2; e++) {
+        float ce = e == 0 ? hc : -hc;
+        T = std::max(T, std::max(g_headTan[e][0] + ce, g_headTan[e][1] - ce));
+      }
+      t[0] = T - cE; t[1] = T + cE;
+    }
+    t[2] = std::max(g_headTan[0][2], g_headTan[1][2]); t[3] = std::max(g_headTan[0][3], g_headTan[1][3]);
+  }
+  // The eye's orientation with the turn applied in its own frame: qe = q * rotY(turn).
+  float qt[4] = {0, sinf(turn / 2), 0, cosf(turn / 2)};
+  float qe[4] = {q[3] * qt[0] + q[0] * qt[3] + q[1] * qt[2] - q[2] * qt[1],
+                 q[3] * qt[1] - q[0] * qt[2] + q[1] * qt[3] + q[2] * qt[0],
+                 q[3] * qt[2] + q[0] * qt[1] - q[1] * qt[0] + q[2] * qt[3],
+                 q[3] * qt[3] - q[0] * qt[0] - q[1] * qt[1] - q[2] * qt[2]};
+  float qr2[4] = {qy[3] * qe[0] + qy[0] * qe[3] + qy[1] * qe[2] - qy[2] * qe[1],
+                  qy[3] * qe[1] - qy[0] * qe[2] + qy[1] * qe[3] + qy[2] * qe[0],
+                  qy[3] * qe[2] + qy[0] * qe[1] - qy[1] * qe[0] + qy[2] * qe[3],
+                  qy[3] * qe[3] - qy[0] * qe[0] - qy[1] * qe[1] - qy[2] * qe[2]};
+  for (int i = 0; i < 4; i++) qr[i] = qr2[i];
   float ax[3][3]; const float unit[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
   for (int i = 0; i < 3; i++) QRot(qr, unit[i], ax[i]);
   alignas(16) float out[16] = {};
@@ -458,32 +512,17 @@ static void OverrideEye(int eye, uint8_t* rec) {
   }
   out[3] = m[3]; out[7] = m[7]; out[11] = m[11]; out[15] = m[15];
   g_camSetTransform(rec, out);
-  // The game draws its HUD, menus and videos at the same pixels in both eyes. Through the headset's own lopsided
-  // eye views those pixels point different ways in each eye (crossed: build 3, Pimax). So both eyes get views of the
-  // same size and shape, and each is turned inward by the angle that puts those shared pixels at HUD distance.
-  // The world is drawn for exactly these views and the runtime is told them, so it stays right.
-  float t[4];
-  {
-    float ipd = 0;
-    for (int i = 4; i < 7; i++) { float d = g_headPose[1][i] - g_headPose[0][i]; ipd += d * d; }
-    ipd = sqrtf(ipd);
-    float hc = g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f;
-    float cE = v == 0 ? hc : -hc;  // left eye's view centre turned right, right eye's turned left
-    float T = 0;
-    for (int e = 0; e < 2; e++) {
-      float ce = e == 0 ? hc : -hc;
-      T = std::max(T, std::max(g_headTan[e][0] + ce, g_headTan[e][1] - ce));
-    }
-    t[0] = T - cE; t[1] = T + cE;
-    t[2] = std::max(g_headTan[0][2], g_headTan[1][2]); t[3] = std::max(g_headTan[0][3], g_headTan[1][3]);
-  }
+  // The game draws its HUD, menus and videos at the same pixels in both eyes, so the views above put those pixels
+  // at HUD distance (build 3 on the Pimax had them crossed). The world is drawn for exactly these views and the
+  // runtime is told them, so it stays right.
   float fov = g_fovHorizontal ? 2 * atanf((t[0] + t[1]) / 2) : 2 * atanf((t[2] + t[3]) / 2);
   if (*(float*)(rec + 0x100) > 3.2f) fov *= 57.29578f;  // the record keeps degrees
   g_camSetFov(rec, fov);
   g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
-  alignas(16) float off[4] = {g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
+  alignas(16) float off[4] = {g_symX ? 0.f : g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
-  XrSetDrawnView(v, g_headPose[v], t);
+  float drawn[7] = {qe[0], qe[1], qe[2], qe[3], g_headPose[v][4], g_headPose[v][5], g_headPose[v][6]};
+  XrSetDrawnView(v, drawn, t);
 }
 
 
@@ -560,6 +599,7 @@ static DWORD WINAPI VrStartThread(void*) {
   if (ResolutionApplyAtStart()) Sleep(1500);  // let the game remake its buffers at the new size first
   SettingsApply();
   XrSetProjection(g_camOverride == 1);
+  EffectsOff();
   LogGameSettings();
   g_vrOn = 1;
   CaptureForceSync0(true);
@@ -620,6 +660,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uikill") { CaptureUiKill(atoi(arg)); Log("CMD ui kill %d", atoi(arg)); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
+  else if (c == "fxoff") { EffectsOff(); }
+  else if (c == "symx") { g_symX = atoi(arg); Log("CMD equal left and right view halves, eyes turned: %d", (int)g_symX); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
   else if (c == "snapshot") { SnapshotStart(); }
   else if (c == "scale") { g_worldScale = (float)atof(arg); Log("CMD world scale %.3f game units per metre", (float)g_worldScale); }

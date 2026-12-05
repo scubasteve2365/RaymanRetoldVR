@@ -168,8 +168,8 @@ struct Row { const char* label; RowKind kind; int id; };
 enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
-    {"General", {{"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
-    {"View", {{"Game picture", kValue, rScreenMode}, {"World size", kValue, rWorldSize}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}}},
+    {"General", {{"Game picture", kValue, rScreenMode}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
+    {"View", {{"World size", kValue, rWorldSize}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
