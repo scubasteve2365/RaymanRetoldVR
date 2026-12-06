@@ -123,7 +123,19 @@ def main():
             if "[Logged On" in ln and (start is None or t >= start):
                 last_on = ln
         lines.append(f"STEAMSTATE info connection_log last line: {last_line[:160]}")
-        if last_on:
+        # The state now is the tag of the last state line ([Logged On, ...], [Connecting, ...], [Logged Off, ...]).
+        # 2026-12-06: a "logged in on another computer" sign-in box left Steam at [Connecting] while an earlier
+        # [Logged On] still passed; online mode now needs the last state to be Logged On.
+        state = ""
+        for ln in log:
+            m2 = re.match(r"\[[^\]]+\] \[([A-Za-z ]+),", ln)
+            if m2:
+                state = m2.group(1)
+        lines.append(f"STEAMSTATE info connection state now: {state or 'unknown'}")
+        if str(u.get('WantsOfflineMode')) != "1" and state != "Logged On":
+            lines.append("STEAMSTATE FAIL Steam is online-mode but not logged on (sign-in box? 'logged in on another computer'?)")
+            ok = False
+        elif last_on:
             lines.append(f"STEAMSTATE info online: logged on since it started: {last_on[:160]}")
         else:
             lines.append("STEAMSTATE ok   connection_log: no logon since steam.exe started")
