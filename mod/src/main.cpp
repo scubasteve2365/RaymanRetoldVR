@@ -46,7 +46,8 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 10 (2026-12-06)";
+void SlInstall(); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
+static const char* kBuild = "build 11 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -468,6 +469,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
         s.hist[0], s.hist[1], s.hist[2], s.hist[3], speed, s.modeSeen, s.modeChanges, step, ts,
         s.frames ? s.rawSum / s.frames * 1000 : 0, s.rawMax * 1000, s.interpMin, s.interpMax,
         app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f, g_totalFrames);
+    SlStats((unsigned)s.frames);
     {
       LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
       double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
@@ -882,6 +884,46 @@ static void* AspCtrl(void* cb) {
   if (!ctrl || !PtrOk(ctrl, 0x50) || *(uint8_t**)ctrl != g_ctrlVtbl) return nullptr;
   return ctrl;
 }
+// Depth of field set by the level (Env_DepthOfFieldEnabled), which the game's DOF option (0x8CA6899) does not stop
+// (Steve's RigA snapshot 2026-12-06 11:01, bokeh blur in the hub). Gfx_PostEffectDepthOfField::Render (exe+3BC0F10,
+// string anchor) returns at once when byte this+0x571 is not 1; at its only call (exe+3BBFCA7) we clear that byte, the
+// state the engine itself uses for "no DOF". Plain game code, call-site patch.
+// Lab probe: Gfx_DLSS::Upscale (exe+3933BB0, vtable exe+6062CD8 slot 13, plain code): who calls it, how often.
+// In VR (Stereo3D mode 4) Streamline gets no calls at all (2026-12-06 11:47), so this finds the caller that skips it.
+using DlssUpFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
+static DlssUpFn g_origDlssUp;
+static std::atomic<int> g_dlssUpN{0};
+static std::atomic<uintptr_t> g_dlssUpRet{0};
+static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
+  g_dlssUpN++; g_dlssUpRet = (uintptr_t)_ReturnAddress();
+  return g_origDlssUp(a, b, c, d);
+}
+// Render scale of the eye picture (eye loop exe+406B3A8 calls the view's resolution scaler exe+3955E10, which
+// writes x, y scale to rdx). In VR no upscaler runs (Streamline gets no calls, Gfx_DLSS::Upscale is never called:
+// the eye views have no upscaler at view+0x33570), so a scale under 1 is shown blown up with no filtering, the
+// blocks Steve saw. g_rscale > 0 replaces the scale (1 = draw at the eye's full size).
+using ScaleFn = void*(__fastcall*)(void*, float*);
+static ScaleFn g_origScale;
+static std::atomic<float> g_rscale{1.f};  // build 11: full size in VR by default; 0 = the game's scale
+static std::atomic<int> g_scaleCalls{0};
+static std::atomic<float> g_scaleSeenX{0.f}, g_scaleSeenY{0.f};
+static void* __fastcall ScaleHook(void* scaler, float* out) {
+  void* r = g_origScale(scaler, out);
+  g_scaleCalls++;
+  if (out) { g_scaleSeenX = out[0]; g_scaleSeenY = out[1]; float f = g_rscale.load(); if (f > 0.f && g_vrOn.load()) { out[0] = f; out[1] = f; } }
+  return r;
+}
+using DofRenderFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
+static DofRenderFn g_origDofRender;
+static std::atomic<int> g_dofOff{1}, g_dofSeen{0}, g_dofOnSeen{0};
+static uint64_t __fastcall DofRenderHook(void* dof, void* view, void* ctx, void* ds) {
+  g_dofSeen++;
+  if (dof && PtrOk((uint8_t*)dof + 0x571, 1)) {
+    uint8_t* en = (uint8_t*)dof + 0x571;
+    if (*en == 1) { g_dofOnSeen++; if (g_dofOff.load()) *en = 0; }
+  }
+  return g_origDofRender(dof, view, ctx, ds);
+}
 static uint64_t __fastcall UpdViewHook(void* a, void* cb, void* cam, void* d) {
   void* ctrl = AspCtrl(cb);
   if (ctrl) {
@@ -1041,6 +1083,10 @@ static void HandleCommand(const std::string& line) {
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
   else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
+  else if (c == "dof") { g_dofOff = atoi(arg) ? 0 : 1; Log("CMD level depth of field %s (renders seen %d, with DOF on %d)", g_dofOff ? "off" : "as the game sets it", (int)g_dofSeen, (int)g_dofOnSeen); }
+  else if (c == "dlssup") { uintptr_t r = g_dlssUpRet.load(); Log("CMD DLSS upscale calls %d, last return exe+%llX", g_dlssUpN.exchange(0), r ? (unsigned long long)(r - (uintptr_t)g_base) : 0ull); }
+  else if (c == "rscale") { g_rscale = (float)atof(arg); Log("CMD render scale %.3f (0 = the game's); scaler calls %d, game asked %.3f x %.3f", (float)g_rscale, g_scaleCalls.exchange(0), (float)g_scaleSeenX, (float)g_scaleSeenY); }
+  else if (c == "sllog") { SlDetail(atoi(arg) > 0 ? atoi(arg) : 12); Log("CMD log the next Streamline calls"); }
   else if (c == "freeaspect") { g_freeAspect = atoi(arg); Log("CMD free aspect %d", (int)g_freeAspect); }
   else if (c == "aspprobe") { g_aspProbe = atoi(arg) > 0 ? atoi(arg) : 3; }
   else if (c == "aspapply") { g_aspApplyReq = 1; Log("CMD aspect apply requested"); }
@@ -1187,6 +1233,28 @@ static DWORD WINAPI StartThread(void*) {
       g_origUpdView = (UpdViewFn)o; g_aspApply = (AspApplyFn)ap;
       Log("HOOK viewport update call at exe+%X -> exe+%X: %s (aspect apply exe+%X)", (unsigned)(uv + 9 - g_base), o ? (unsigned)((uint8_t*)o - g_base) : 0, ok ? "in place" : "FAILED", (unsigned)(ap - g_base));
     } else Log("HOOK viewport update NOT FOUND: eye shape stays 16:9");
+  }
+  {
+    MH_Initialize();  // harmless if already done
+    static const uint8_t kUp[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x4C, 0x89, 0xCB, 0x4D, 0x89, 0xC6, 0x49, 0x89, 0xD7, 0x48, 0x89, 0xCF};
+    uint8_t* p = g_base + 0x3933BB0;  // the bytes repeat in 3 places: checked at the vtable's address instead
+    if (memcmp(p, kUp, sizeof kUp) == 0 && *(uint8_t**)(g_base + 0x6062D40) == p) { int r1 = MH_CreateHook(p, (void*)&DlssUpHook, (void**)&g_origDlssUp), r2 = MH_EnableHook(p); Log("HOOK DLSS upscale probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS upscale probe: bytes or vtable differ, not hooked");
+  }
+  {
+    Sig sSc{"EYE_RENDER_SCALE_CALL", "48 8B 8E C0 01 00 00 48 8D 94 24 E0 00 00 00 E8 ?? ?? ?? ??", 0x406B399};
+    if (uint8_t* p = FindOnce(sSc)) {
+      void* o = nullptr; bool ok = PatchCallSite(p + 15, (void*)&ScaleHook, &o);
+      g_origScale = (ScaleFn)o;
+      Log("HOOK eye render scale call at exe+%X -> exe+%X: %s", (unsigned)(p + 15 - g_base), o ? (unsigned)((uint8_t*)o - g_base) : 0, ok ? "in place" : "FAILED");
+    } else Log("HOOK eye render scale call NOT FOUND");
+  }
+  {
+    Sig sDof{"DOF_RENDER_CALL", "4C 8D 84 24 B0 0F 00 00 48 89 D9 48 89 FA 4C 8B 4C 24 68 E8 ?? ?? ?? ??", 0x3BBFC94};
+    if (uint8_t* p = FindOnce(sDof)) {
+      void* o = nullptr; bool ok = PatchCallSite(p + 19, (void*)&DofRenderHook, &o);
+      g_origDofRender = (DofRenderFn)o;
+      Log("HOOK depth of field render call at exe+%X -> exe+%X: %s", (unsigned)(p + 19 - g_base), o ? (unsigned)((uint8_t*)o - g_base) : 0, ok ? "in place" : "FAILED");
+    } else Log("HOOK depth of field render call NOT FOUND: level depth of field stays");
   }
   uint8_t* pFrame = FindOnce(sFrame);
   if (pFrame) {

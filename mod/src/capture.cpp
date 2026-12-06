@@ -588,6 +588,7 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
       Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
       HudInstallHooks(dev, cl);  // HUD on its own panel (hud.cpp): OMSetRenderTargets, Draw, CreateRenderTargetView
+      { extern void SlInstall(); SlInstall(); }  // Streamline probe (sl.cpp)
       // Render target probe hooks (rtlog) are off: two runs with them ended in a GPU reset and a silent exit (2026-12-04).
       if (false) {
       MH_CreateHook(lv[46], reinterpret_cast<void*>(&HookOMSet), reinterpret_cast<void**>(&g_origOMSet));

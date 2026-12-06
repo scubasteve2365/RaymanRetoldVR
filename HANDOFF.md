@@ -1,6 +1,6 @@
 # Rayman Legends Retold VR: handoff
 
-Updated 2026-12-06 10:15. **Build 10 on RigA, waiting on Steve** (RE_NOTES "Build 10: eyes in the headset's own shape"): each eye now draws at the headset's own shape and size (game's 16:9 lock set to Free Aspect while VR is on, put back when VR is off). Resolution % scales the headset's size. HUD panel keeps its old height. Last good build: build 10, version.dll sha256 4dd393602842a9ce7bec9f4a1b03e138d3a584bcb05a3b7e3165d6d278f524b5. Build 9 results (Camera turns Locked, Sharpening) not received yet.
+Updated 2026-12-06 12:50. **Build 11 on RigA, waiting on Steve** (RE_NOTES "Build 11"): the game runs no upscaler in VR (DLSS gets zero calls with stereo on), so eyes were drawn at 59% and blown up with no smoothing. Build 11 draws them at full size, Resolution row (default 70%) sets the cost; level depth of field off. version.dll sha256 42c6192361ece0f94f82bab2db313c3ae81a10184d3929921fe8678575c1b192. Next: DLSS per eye.
 
 Updated 2026-12-05 15:50. **Build 8 going to RigA: fixes for the world jitter and the mod's slowdown** (RE_NOTES "Build 8"): each picture sent with the pose it was drawn with, locked head pose, own GPU queue for the headset, game frames paced on xrWaitFrame, 3D world default with all UI on the panel. Steve to check: world steady when turning the head, fpsVR reprojection (build 7 was 30%, app CPU 18.8 ms). RigB's compositor runs only 48/s, so pacing can only be judged on RigA. Lab commands if it is worse: `pace 0`, `pair 0 0`.
 
