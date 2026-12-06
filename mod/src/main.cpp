@@ -47,7 +47,7 @@ static const char* kVersionNames[] = {
 };
 
 void SlInstall(); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
-static const char* kBuild = "build 12 dev (2026-12-06)";
+static const char* kBuild = "build 12 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;

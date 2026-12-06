@@ -339,3 +339,20 @@ Steve 16:21Z: the picture is softer than the resolution, as if the upscale step 
 - Next: DLSS per eye (give each eye view its own upscaler, or drive Streamline per eye ourselves as Rift Apart VR does).
 
 **Evidence (2026-12-06, RULES.md "Cleaning up evidence", reference 2.25):** proofs kept in `C:\VRLab\evidence\RaymanRetoldVR\keep\`. Every other capture behind the findings above was deleted after its numbers were written here; older `snaps\...` and dated paths in earlier sections are no longer on disk (the numbers in the text are the record).
+
+## Build 12 dev lab run (2026-12-06 14:22 to 14:40, buildid 26720422, RigB RTX 4090, null headset at 144 Hz, hub, version.dll sha256 2225ce3d0e0e275f...)
+
+- **CPU is not the limit.** Uncapped (`fakehz 0`), standing in the hub, eyes 4208x3652:
+
+| Render scale | fps | game frame (ms) |
+|---|---|---|
+| 1.0 | 37.3 | 26.8 |
+| 0.5 | 82.6 | 12.1 |
+| 0.3 | 110.8 | 9.0 |
+| 0.15 | 126.4 | 7.9 |
+
+  The CPU floor is about 7.9 ms a frame, well under 13.9 ms. Steve's fpsVR "CPU 13.9 ms" on RigA (build 11) counts the time to the picture, which includes waiting on the GPU. The game is GPU-bound in VR. Game speed 0.995 to 1.004 throughout.
+- **Pose pairing under full load** (37 fps, `tools\pairtest.sh pl 6`, scratchpad pairread.py): 6 of 6 pictures sent with the pose they were drawn with. Every pair id sent in order, no repeats.
+- **Camera turns Locked** default (ini key `CameraTurnLocked12`): log `CAM rotation locked` at play start.
+- **Shadow squares not reproduced on RigB.** Grid-aligned edge test (gradient energy on columns/rows at 4 to 64 px tile phases vs the mean) on 3 full-size eye pairs while walking the hub: 1.00 to 1.03 (no grid). Steve's build 11 snapshot (castle level, 13:13:49) shows none either. Open: where and when Steve sees them. Candidates from the settings list: the screen-tiled shadow/GI passes with temporal history (NRD diffuse denoiser, RT probe GI), which would see the other eye's frame as history.
+- steam_state.py now fails when online-mode Steam is not logged on now (a "logged in on another computer" box left it at [Connecting] while an old [Logged On] passed).
