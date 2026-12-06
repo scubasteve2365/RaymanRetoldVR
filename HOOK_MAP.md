@@ -359,6 +359,254 @@ Run-time probes, in order (1 and 2 fit in one launch):
 4. **Separate target**: write slot+0x3466E = 1 each frame after OnPreDrawPostFx; see whether the UI leaves the eyes and what `*(0x8CAA180)+0xD98` holds.
 5. **Frame generation path**, only if 4 fails: frame generation on in the game's menu, log Streamline `slSetTagForFrame` buffer types and sizes per eye.
 
+## 9. The 16:9 picture lock (added 2026-12-06)
+
+Static reading of the exe on disk only (buildid 26720422, sha256 `b06e8be021b15354d59952db392f4087847a4cd03ddc22d463223acff4a2472d`, both checked on RigB 2026-12-06). The game was not launched. "Proven" means proven by reading the code. Nothing in this section has been checked in a running game. All 23 new rows matched exactly once on RigB with the pass's own scan; the merged 120-row `tools\sigcheck.py` has not been run as one file yet. Working files on RigB: `C:\VRLab\scratch\fable_aspect_pass\` (FINDINGS.md, sigcheck_aspect.py, sigcheck_aspect_out.txt, dd.py, k169.py, callscan.py, tr264.py).
+
+### Short answers
+
+1. **The lock is an aspect preset on the game's viewport, not a render setting.** The game picture lives in a UI viewport widget. A small controller object has an aspect preset number at +0xC: 0 = Free Aspect, 1 = 16:9, 2 = 16:10, 3 = 21:9 and so on (11 presets, table at 0x6631FC0). `VIEWPORT_ASPECT_APPLY` (0x45574C0) compares the widget's width / height with the preset and, when they differ, gives the widget margins so a rectangle of the preset shape is left in the middle. With preset 0 the margins are zero and the picture fills the widget.
+2. **The widget's rectangle becomes the camera's view rectangle** (camera +0x264, four ints: left, top, right, bottom), written by `VIEWPORT_RECT_TO_CAMERA` (0x454A9C2, the call at 0x454A9E7). Render target sizes, the game camera's aspect, the UI rect and the patterned border all follow from that rectangle.
+3. **There is no tolerance.** The compare is `abs(width/height - preset) < 0.00001`. So the code says 1920x1061 does not fill: it should give a 1886x1061 picture with 17 px bars left and right. The "fills up to about 1.81" note in RE_NOTES is most likely those 17 px bars going unseen. The probe below settles it.
+4. **Safest change:** write 0 to the preset field (controller +0xC) and let the game re-apply it (it re-applies after every UI layout pass, so a resize does it, or call 0x45574C0 once). No protected code is touched. Fallback if the preset is not the cause at run time: replace the two rectangles passed at the call site 0x454A9E7.
+5. **Not found:** who chooses 16:9 in the shipped game. The constructor sets Free Aspect (0). The only writers are the viewport's "load state" function (PROTECTED, reads the key `viewportaspectratio` from saved layout state) and a menu callback (0x4557450). Assumed: the game's saved viewport state says `_16_9`.
+
+### Objects
+
+| Object | How to reach it | Fields |
+|---|---|---|
+| Game render callback (`GClient_RenderCallback`, vtable 0x65F39B8, built at 0x4391FE0) | `rdx` at the call `GCLIENT_UPDATEVIEW_CALL` (0x4392C49), every frame | +0x70 Gfx_View (so +0x80 = the view's source camera pointer, view+0x10), +0x88 render view (view+0x18) |
+| Render view (0x140 bytes, built at 0x45494B0) | `*(callback + 0x88)` | +0x90 the widget that gets the margins, +0x128 / +0x130 list and count of render callbacks, +0x138 viewport controller |
+| Viewport controller (0x50 bytes, vtable 0x6651B68, built at 0x4556230) | `*(render view + 0x138)`; also `rcx` of 0x45574C0 | **+0xC int32 aspect preset (0 = Free Aspect, 1 = 16:9)**, +0x40 render view, +0x48 camera controller |
+| Margin widget | `*(render view + 0x90)` | +0x20..+0x2C rect (left, top, right, bottom), +0xA8..+0xB4 margins (left, top, right, bottom, in 96 dpi units), +0xB8 dpi, +0xBC "margins set" byte |
+| Viewport widget (vtable 0x6651648, built in PROTECTED 0x16CD8C20) | `this` of 0x454A870 | +0x58 origin (x, y), +0xF0 render view, +0xF8 camera, +0x100 "rect valid" byte |
+| Camera (engine camera record, same layout as "camera record" above) | `*(viewport widget + 0xF8)`; `r8` at `GCLIENT_UPDATEVIEW_CALL`; `*(callback + 0x80)` | +0x100 FOV, +0x104 aspect, **+0x264 view rect (left, top, right, bottom)**, +0x274 second rect (unclipped), +0x284 / +0x288 output size (w, h) |
+
+The chain "callback +0x88 is the render view, its +0x138 is the controller" is read from 0x438CDE0 (it does `[[rdx+0x88]+0x138]`, then `+0x48`, then uses a matrix at `+0x90`, the same offsets the controller's own message handler 0x45C9660 uses). Strong, but confirm with the probe.
+
+### The preset table (0x6631FC0, read-only data, 24-byte entries: name pointer, int w, int h, float ratio)
+
+| Index | Name | w | h | ratio |
+|---|---|---|---|---|
+| 0 | Free Aspect | 0 | 0 | 0 |
+| 1 | 16:9 | 16 | 9 | 1.7778 |
+| 2 | 16:10 | 16 | 10 | 1.6 |
+| 3 | 21:9 | 64 | 27 | 2.3704 |
+| 4 | 32:9 | 32 | 9 | 3.5556 |
+| 5 | 2.35:1 | 235 | 100 | 2.35 |
+| 6 | 2.39:1 | 239 | 100 | 2.39 |
+| 7 | 4:3 | 4 | 3 | 1.3333 |
+| 8 | 5:4 | 5 | 4 | 1.25 |
+| 9 | 3:2 | 3 | 2 | 1.5 |
+| 10 | 1:1 | 1 | 1 | 1 |
+
+No preset fits a headset eye (1.151 on RigA), so Free Aspect is the one to use.
+
+### What 0x45574C0 does
+
+```
+widget = *(*(ctrl + 0x40) + 0x90)            // return if null
+margins = 0,0,0,0
+if (*(int*)(ctrl + 0xC) != 0) {
+    p = &table[*(int*)(ctrl + 0xC)]           // ASPECT_PRESET_GET 0x4451420
+    w = widget.right - widget.left ; h = widget.bottom - widget.top
+    a = (float)w / (float)h
+    if (abs(a - p.ratio) >= 0.00001) {        // float at 0x539FB88, shared constant, do not touch
+        if (p.ratio > a)  top = bottom = (h - w * p.h / p.w) / 2      // letterbox, integer maths
+        else              left = right = (w - h * p.w / p.h) / 2      // pillarbox
+    }
+}
+dpi = widget->vfunc[0xD8]() ; if (dpi != 96) margins = margins * 96 / dpi
+store at widget + 0xA8.. (skipped when unchanged), widget + 0xBC = 1, widget->vfunc[0x120]()   // asks for a new layout
+```
+
+Callers of 0x45574C0, all of them:
+
+| Caller | What it is |
+|---|---|
+| 0x45C980E in 0x45C9660 | The viewport pane's message handler. Message 0xEA88 is sent by the UI layout pass (0x44EA190 in 0x44EA100) after every layout. So the preset is applied again after each layout, for example after a resize. Controller = `*(pane + 0x188)`. |
+| 0x4557460 in 0x4557450 | `VIEWPORT_ASPECT_SET(ctrl, preset)`: writes +0xC when different, calls apply, sends message 0xEADF. Used as the callback of an aspect drop-down menu built in 0x4557C50. No direct callers. |
+| 0x16D05B5B in 0x16D058D0 | PROTECTED (in `.trace`). The controller's "load state": reads the key `viewportaspectratio` (a preset name such as `_16_9`, parsed by 0x45E1C20), writes +0xC, calls apply. Called once from the pane set-up 0x45C8B10 with the pane's saved state (key `view`). Never hook this. |
+
+### From the widget to the camera (0x454A870, the viewport widget's update, registered as a delegate by PROTECTED 0x16CD8C20)
+
+1. Gets the widget's rect (`vfunc[0x20]`), adds the origin at +0x58, converts both corners with 0x455F810: the full rect.
+2. Gets the clipped rect (0x454AC80) and converts it the same way.
+3. If both are not empty: `CAM_SET_VIEWRECT2(camera = *(this+0xF8), &clipped, &full)` at **0x454A9E7**. It writes camera +0x264 (clipped) and +0x274 (full) and sets a dirty flag at camera +0x3F4. Then `this+0x100 = 1`.
+4. Calls 0x454A740 (at 0x454AA01), which calls every enabled render callback of the render view: `vfunc[0x40](callback, camera)`. For the game that is `GClient_RenderCallback` 0x4392BF0, which calls the game hook 0x438CDE0 and then `Gfx_View::Update` (0x4066CE0).
+
+0x454A740 has one caller, 0x454A870, so the game's per-frame view update runs through this function. That is the evidence the shipped game uses this viewport path and not only an editor.
+
+### Numbers the code predicts
+
+| Output (UI size) | Preset | Margins | Camera rect (left, top, right, bottom) | Picture |
+|---|---|---|---|---|
+| 1920x1080 | 1 | 0 | 0, 0, 1920, 1080 | fills |
+| 1920x1061 | 1 | left = right = 17 | 17, 0, 1903, 1061 | 1886x1061, 17 px bars at the sides |
+| 2560x2560 | 1 | top = bottom = 560 | 0, 560, 2560, 2000 | 2560x1440 (matches build 4) |
+| 2560x2400 | 1 | top = bottom = 480 | 0, 480, 2560, 1920 | 2560x1440 (matches build 4) |
+| 1920x720 | 1 | left = right = 320 | 320, 0, 1600, 720 | 1280x720 (matches) |
+| 3600x3120 | 1 | top = bottom = 547 | 0, 547, 3600, 2573 | 3600x2026 |
+| any | 0 | 0 | 0, 0, W, H | fills |
+
+The build session measured rows 552..2577 at 3600x3120, not 547..2573. Margins of 552 with a 2025 high picture are exactly what this code gives when the UI thinks the window is 3600x3129, 9 px taller than the 3120 back buffer. So the GetWindowRect hook probably leaves the game's UI 9 px too tall. Inferred, not proven: log the margin widget's rect in the probe.
+
+### What uses the rectangle
+
+| Reader | Address | What it does with it | When |
+|---|---|---|---|
+| Game hook 0x438CDE0 (`GCLIENT_ASPECT_FROM_RECT`) | 0x438CFEF | aspect = (right-left)/(bottom-top), then CAM_SET_ASPECT on the game camera record at `*(0x870CDF0) + 0x10` (tail jump at 0xC00374, one of the 14 CAM_SET_ASPECT callers). This is why eye 0 reports 1.7778. | every frame |
+| `Gfx_View::Update` 0x4066CE0 (`VIEW_UPDATE_SET_SIZE`) | 0x4066E53 | camera size (+0x284 / +0x288) = back buffer size from the render device `*(0x8717060)` (0x995C30) | every frame |
+| Eye loop 0x406AE80 (`EYE_SIZE_FROM_RECT`) | 0x406B1A0 | view size = rect right-bottom minus left-top of `*(view+0x10)`, unless view+0x1ADC / +0x1AE0 (a forced size, both non-zero) is set. Compared with the cached size at view+0x5BC8 (valid byte +0x5BD0). On a change it sets slot+0x35584 = 1 and calls 0x406D1C0, which rebuilds the targets. | checked every frame, rebuilt on change |
+| Eye loop, render sizes | 0x406B281..0x406B6DE | render rect = (0, 0, scale x w, scale x h) from the eye camera's rect (slot+0x35814..+0x35820), upscaler output rect = (0, 0, w, h). Written to the four per-eye cameras (slot+0x355B0, +0x36060, +0x36B10, +0x375C0, each + eye x 0x7570) with CAM_SET_VIEWRECT / CAM_SET_SIZE. The scale table picks by rect height (>= 1081). **So the intermediate targets shrink to the picture rectangle; they are not buffer-sized with a viewport inside.** That fits the pipeline sizes seen (scene 3068x1726 for a 5216x2934 picture). | every frame |
+| Per-eye setup 0x406CD80 (`EYE_RECT_STEREO`) | 0x406CF66 | for eyes 1 and 2: aspect = camera size w/h (the back buffer, possibly halved in modes 2 and 3), and eye rect = (source left, source top, size w, size h). This is why eyes 1 and 2 report the back buffer aspect (1.8096) and the picture starts at the source rect's top-left. | every frame |
+| UI safe area 0x3FC0510 (`ASPECT_16_9_READ` above) | 0x3FC0608 | starts from the camera rect, then keeps the UI inside a 16:9 box in the middle when the rect is not 16:9 (uses 16/9 at 0x836224C and 9/16 at 0x5A09884), gated by byte 0x836225C. Good for VR: the UI should stay 16:9 inside a taller eye. | when the UI lays out |
+| UI nodes 0x3A20AC0, 0x3F60250, 0x40222E0, 0x40224B0, free camera 0x3F83350 | | read the UI reference aspect 0x836224C (a tunable, default 16/9, nobody writes it) to scale UI things. Not the picture. | |
+| Border drawer `SB.AspectRatioBorders` 0x4392E00 (`BORDERS_READ_RECT`) | 0x4392E42 | draws the tiled texture `ui_txt_menu_tileablebg.dds` in each strip between the camera rect and the back buffer edge. Module object at `*(0x8D20060)`: +0x88 Enabled byte, +0x8C Style, +0x90 / +0x94 / +0x98 colours. Draws nothing when the rect fills. | every frame, in the UI pass |
+| `Gfx_View::SaveStereoTex` 0x4071A00, `Gfx_ViewHelper::RenderUI` 0x40C1C90 | | do not read the rect themselves (no +0x264 access). They work on the per-eye targets, which already have the picture's size. | |
+
+Stored where: the rect is in the camera object (heap), rewritten by the viewport widget's update. The margins are in the margin widget (heap), rewritten after each UI layout. The preset is in the controller (heap), written once at set-up as far as the code shows.
+
+### How to make the picture fill any buffer shape
+
+Recommended: write the preset (data only).
+
+1. Hook the call site `GCLIENT_UPDATEVIEW_CALL` (0x4392C49, plain code in `.tls`, runs every frame on the thread that updates the viewport). At that call `rdx` = render callback, `r8` = camera.
+2. `ctrl = *(*(rdx + 0x88) + 0x138)`. Check the pointers and that `*(ctrl)` is exe + 0x6651B68 (the controller's vtable) before trusting it.
+3. When VR wants a free shape and `*(int*)(ctrl + 0xC) != 0`: remember the old value, write 0. The game applies it after the next UI layout pass (the resize the mod already does at VR start causes one). If no layout comes, call `0x45574C0(ctrl)` once from this hook; it is the same call the game's own menu makes.
+4. On VR off or at exit, write the old value back, so a 16:9 default is never lost (see "Saved state" below).
+
+Alternative with the same effect: detour the entry of 0x45574C0 (`.tls`, 18 position-independent bytes at the start) and zero `[rcx+0xC]` before the original runs.
+
+Fallback: if the probe shows the preset is already 0 and the margins come from somewhere else, detour the call at 0x454A9E7 (`CAM_SET_VIEWRECT2`, rcx = camera, rdx = clipped rect, r8 = full rect) and pass (0, 0, W, H) for both. This leaves the widget's margins alone and only changes what the renderer sees. The UI layout then still thinks the picture is 16:9, which may shift UI: second choice.
+
+Not recommended: editing the preset table (read-only data, would need a protection change on the image); forcing view+0x1ADC / +0x1AE0 (changes the size but not the rect the game camera, UI and border use; no writer found); the floats 0x836224C and 0x8D00BD4 and the byte 0x836225C (UI only, as the build session saw).
+
+What else changes, and what could break:
+
+| Thing | Effect of a free shape |
+|---|---|
+| Game camera aspect | Follows the rect by itself (0x438CFEF). Eye 0 will report the buffer's aspect. FOV is horizontal, so the view gets taller, not narrower. |
+| Eyes 1 and 2 | Already use the back buffer aspect. With the rect filling, rect and size agree. The mod's own camera overrides keep working. |
+| Render targets | Rebuilt once when the rect size changes (0x406D1C0). More pixels than the 16:9 strip: 3756x3264 is 12.3 MP per eye against 7.9 MP for 3756x2113. Measure the cost. |
+| UI | The safe area function keeps it in a centred 16:9 box. Not proven for every screen (videos, title art drawn full screen may stretch or show edges). |
+| Patterned border | Not drawn when the rect fills. |
+| UbiArt gameplay | Not traced. The gameplay camera, level culling and spawn limits may assume a 16:9 play area: things above and below the old picture may pop in, be missing, or show level edges. The engine-side culling uses the eye cameras, so it should follow. Check by script in a level with tall scenery. |
+| Saved state | The controller's "save state" (PROTECTED 0x16D00C10) writes the preset name back under `viewportaspectratio`. If the game saves viewport state on exit, Free Aspect could stick for flat play too. Restore the old value before exit, and check one flat launch without the mod after the first test. |
+| 2D screen-space effects | Not traced (vignette, lens distortion mask, screen warps use the per-eye target size, so they should scale). |
+
+### Probe and zero-difference control
+
+Read-only probe, at the hook on `GCLIENT_UPDATEVIEW_CALL` (log once per second and on change). `rv = *(rdx + 0x88)`, `ctrl = *(rv + 0x138)`.
+
+| Value | Where | Expect at 1920x1061 | Expect at a 3600x3120 buffer |
+|---|---|---|---|
+| preset | `*(int*)(ctrl + 0xC)` | 1 | 1 |
+| controller vtable | `*(ctrl)` minus exe base | 0x6651B68 | 0x6651B68 |
+| margin widget rect | `*(rv + 0x90) + 0x20`, 4 ints | 0, 0, 1920, 1061 (or offset by the widget's origin) | height 3120, or 3129 if the hook leaves the UI 9 px tall |
+| margins, set byte, dpi | `*(rv + 0x90) + 0xA8`, 4 ints; +0xBC; +0xB8 | 17, 0, 17, 0 (at 96 dpi); 1; 96 | 0, 547, 0, 547 (or 552) |
+| camera rect | `r8 + 0x264`, 4 ints | 17, 0, 1903, 1061 | 0, 552, 3600, 2577 (as measured) |
+| camera full rect | `r8 + 0x274`, 4 ints | same | same |
+| camera size | `r8 + 0x284`, 2 ints | 1920, 1061 | 3600, 3120 |
+| camera aspect | `r8 + 0x104` float | about 1.7776 | 1.7778 |
+| view cached size | `rdx + 0x70 + 0x5BC8`, 2 ints | 1886, 1061 | 3600, 2025 |
+| same camera? | `*(rdx + 0x80) == r8` | yes (assumed) | yes |
+| thread id | of the hook | log it before ever calling 0x45574C0 from here | |
+
+If preset reads 1 and the rect matches the margins, the finding is confirmed. If preset reads 0 while bars are present, stop and use the fallback.
+
+Zero-difference control: with a 16:9 buffer (for example 5216x2934) write preset 0 and force one layout (or call 0x45574C0). Margins were already zero, so the camera rect must stay 0, 0, W, H and both eye images must be pixel-identical to the run with preset 1 (same paused frame). Second control: write the value it already has (1) and call 0x45574C0: nothing may change.
+
+### Plan for the build session
+
+1. Run `py -3.12 tools\sigcheck.py`. All 120 rows must show 1.
+2. Read-only probe: hook `GCLIENT_UPDATEVIEW_CALL`, log the table above at 1920x1061 flat and at `clientsize 3600 3120`. Also look at a flat 1920x1061 screenshot for the 17 px side strips.
+3. Zero-difference control at a 16:9 eye size, as above.
+4. The change behind a setting and a live command (for example `freeaspect 0/1`): write preset 0, cause a layout, log preset, margins and camera rect again. Expect margins 0 and rect 0, 0, 3600, 3120.
+5. Check by script: eye image bbox = the whole buffer (no black rows), dy between eyes still 0, both eyes same frame number, game speed still 1.000 at 72, fps and GPU time against the 16:9 run at the same pixel count.
+6. Look at: title screen, a video, the pause menu, the HUD in play, a level with tall scenery (pop-in at top and bottom), a level that scrolls vertically.
+7. Restore the preset on VR off and at exit, then one flat launch without the mod to see the game still letterboxes a non-16:9 window.
+8. If the UI height is 3129 for a 3120 buffer, fix the GetWindowRect growth so both agree.
+
+### Table rows
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| VIEWPORT_ASPECT_APPLY | Entry of the function that turns the aspect preset (controller +0xC) into margins on the viewport's widget. rcx = controller. The 16:9 decision. | 0x45574C0 | `56 57 53 48 83 EC 30 48 8B 41 40 48 8B B0 90 00 00 00 48 85 F6 0F 84 ?? ?? ?? ??` | String `SB.AspectRatioBorders`, the border drawer's rect, the rect setter's callers, the preset table | Proven (static) what it does; that the shipped game's preset is 1 is assumed |
+| VIEWPORT_ASPECT_ENUM_TEST | Same function: `cmp [rcx+0xC],0`, preset look-up, width/height of the widget. Second signature. | 0x45574E7 | `83 79 0C 00 74 4B 48 83 C1 0C E8 ?? ?? ?? ?? C5 FA 7E 46 20 C5 FA 7E 4E 28 C5 F1 FA C0 C5 F8 5B C8 C5 FA 16 D1` | Same | Proven (static) |
+| VIEWPORT_ASPECT_LETTERBOX | Same function: the letterbox branch, height = width x preset h / preset w, margin = (h - that) / 2. | 0x45575DE | `C5 F8 2E D1 0F 86 ?? ?? ?? ?? C5 F9 7E C1 0F AF 48 0C 49 89 C0 89 C8 99 41 F7 78 08` | Same | Proven (static) |
+| VIEWPORT_ASPECT_SET | Set preset and apply: (rcx = controller, edx = preset). The game's own way to change it (menu callback). | 0x4557450 | `56 48 83 EC 40 39 51 0C 74 54 89 51 0C 48 89 CE` | Callers of VIEWPORT_ASPECT_APPLY | Proven (static) |
+| ASPECT_PRESET_GET | Returns &table[preset]; the instruction at match+7 is `lea rcx,[rip+x]` to the preset table 0x6631FC0. | 0x4451420 | `48 63 01 48 8D 04 40 48 8D 0D ?? ?? ?? ?? 48 8D 04 C1 C3` | 16/9 float search in read-only data | Proven (static) |
+| VIEWPORT_MSG_REAPPLY | Pane message handler: on message 0xEA88 (sent after every UI layout) calls VIEWPORT_ASPECT_APPLY with `*(pane+0x188)`. | 0x45C96CF | `48 8B 89 88 01 00 00 31 C0 41 81 F8 E3 EA 00 00 7F 28 41 81 F8 88 EA 00 00 0F 84 ?? ?? ?? ?? 41 81 F8 E3 EA 00 00 0F 85 ?? ?? ?? ??` | Callers of VIEWPORT_ASPECT_APPLY | Proven (static) |
+| VIEWPORT_RECT_TO_CAMERA | Viewport widget update (function 0x454A870): loads camera `[rsi+0xF8]` and calls CAM_SET_VIEWRECT2 with the widget's rects. The call is at match+0x25 = 0x454A9E7. Fallback hook. | 0x454A9C2 | `48 8B 8E F8 00 00 00 C5 C1 14 D6 C5 F9 29 54 24 50 C5 F1 6C C0 C5 F9 7F 44 24 30 48 8D 54 24 30 4C 8D 44 24 50 E8 ?? ?? ?? ?? C6 86 00 01 00 00 01` | Callers of CAM_SET_VIEWRECT2 | Proven (static) |
+| VIEWPORT_CALLBACKS_DISPATCH | Same function: calls 0x454A740 (render view `[rsi+0xF0]`, camera `[rsi+0xF8]`), which runs every render callback's update. The call is at match+0xE = 0x454AA01. | 0x454A9F3 | `48 8B 8E F0 00 00 00 48 8B 96 F8 00 00 00 E8 ?? ?? ?? ?? C5 F8 28 74 24 60` | Same | Proven (static) |
+| CAM_SET_VIEWRECT | Sets the camera view rect: copies 16 bytes from rdx to camera +0x264 and +0x274. 23 callers, all secondary or per-eye cameras. Function entry. | 0x1BE9CB0 | `56 57 53 48 83 EC 20 48 89 D6 48 89 CF 48 8D 99 F0 03 00 00 48 89 D9 E8 ?? ?? ?? ?? C5 F8 10 06 C5 F8 11 87 64 02 00 00 C5 F8 10 06` | Writers of camera +0x264 | Proven (static) |
+| CAM_SET_VIEWRECT2 | Sets rect (rdx to +0x264) and full rect (r8 to +0x274). Two callers: the viewport widget (0x454A9E7) and TAA (0x3C0ED45). Function entry. | 0x1BE9D00 | `41 56 56 57 53 48 83 EC 28 4C 89 C6 48 89 D7 48 89 CB 4C 8D B1 F0 03 00 00 4C 89 F1 E8 ?? ?? ?? ?? C5 F8 10 07 C5 F8 11 83 64 02 00 00 C5 F8 10 06` | Same | Proven (static) |
+| CAM_SET_SIZE | Sets the camera output size (+0x284, +0x288). Function entry. | 0x1BEA0C0 | `56 57 53 48 83 EC 20 48 89 D6 48 89 CF 48 8D 99 F0 03 00 00 48 89 D9 E8 ?? ?? ?? ?? 8B 06 89 87 84 02 00 00 8B 46 04` | Per-eye setup | Proven (static) |
+| GCLIENT_UPDATEVIEW_CALL | In `GClient_RenderCallback` update (0x4392BF0): `call 0x438CDE0` with rdx = render callback, r8 = camera. The call is at match+9 = 0x4392C49. Probe and change go here. | 0x4392C40 | `48 89 D9 48 89 FA 49 89 F0 E8 ?? ?? ?? ?? 48 89 F9 48 89 F2` | vtable 0x65F39B8, string `GClient_RenderCallback::ConnectToView` | Proven (static); thread assumed |
+| GCLIENT_ASPECT_FROM_RECT | In 0x438CDE0: game camera aspect = camera rect width / height, then CAM_SET_ASPECT on `*(0x870CDF0)+0x10`. | 0x438CFEF | `8B 86 70 02 00 00 2B 86 68 02 00 00 7E 24 8B 8E 6C 02 00 00 2B 8E 64 02 00 00 C5 F2 2A C1 C5 F2 2A C8 C5 FA 5E C9 48 8B 0D ?? ?? ?? ??` | Read the function | Proven (static) |
+| BORDERS_DRAW_GATE | Border drawer 0x4392E00: tests module +0x88 (Enabled) and the texture at +0x80. rcx = module `*(0x8D20060)`, rdx = camera. | 0x4392E1C | `80 B9 88 00 00 00 01 0F 85 ?? ?? ?? ?? 48 89 CE 48 83 B9 80 00 00 00 00 0F 84 ?? ?? ?? ?? 48 89 D7 E8 ?? ?? ?? ?? C5 FA 7E 70 4C` | Strings `SB.AspectRatioBorders`, `Fills non-16:9 screen borders with a pattern` | Proven (static) |
+| BORDERS_READ_RECT | Same function: reads the back buffer size (+0x4C of the first swap chain buffer) and the camera rect +0x264..+0x270. | 0x4392E42 | `C5 FA 7E 70 4C 8B 87 64 02 00 00 44 8B AF 68 02 00 00 8B 9F 6C 02 00 00 8B AF 70 02 00 00 C4 C1 79 7E F7` | Same | Proven (static) |
+| EYE_SIZE_FROM_RECT | Eye loop: view size = rect size of `*(view+0x10)`, compared with the cache at view+0x5BC8; a change rebuilds the targets (0x406D1C0). | 0x406B1A0 | `48 8B 4E 10 C5 FA 7E 81 6C 02 00 00 C5 FA 7E 89 64 02 00 00 C5 F9 FA C1 80 BE D0 5B 00 00 00 74 26` | Readers of camera +0x264 | Proven (static) |
+| EYE_RECT_STEREO | Per-eye setup: eye rect = (source left, source top, size w, size h), then CAM_SET_VIEWRECT and CAM_SET_ASPECT (size w / h). Eyes 1 and 2 only. | 0x406CF66 | `48 8B 86 64 02 00 00 48 89 44 24 50 48 8B 44 24 38 48 89 44 24 58 48 8D 54 24 50 48 89 F1 E8 ?? ?? ?? ?? 48 8D 8C 24 90 00 00 00` | Same | Proven (static) |
+| VIEW_UPDATE_SET_SIZE | `Gfx_View::Update` (0x4066CE0): camera size = back buffer size from the render device `*(0x8717060)`. | 0x4066E53 | `48 8B 7E 10 48 8B 0D ?? ?? ?? ?? 48 8D 5C 24 50 48 89 DA E8 ?? ?? ?? ?? 48 89 F9 48 89 DA E8 ?? ?? ?? ??` | Callers of CAM_SET_SIZE | Proven (static) |
+| VIEW_SIZE_OVERRIDE_READ | Eye loop reads view+0x1ADC / +0x1AE0, a forced view size (used in place of the rect size when both are non-zero). Lead only, no writer found. | 0x406B350 | `44 8B A6 DC 1A 00 00 8B 8E E0 1A 00 00 44 89 E2 09 CA 4C 89 6C 24 78 0F 84 ?? ?? ?? ??` | Read the eye loop | Proven it is read; meaning assumed |
+| STR_BORDERS_MODULE | String anchor: module name getter of the border module (vtable 0x661E2A8). | ref at 0x440B6D0 | string `SB.AspectRatioBorders` | String search | Proven (static) |
+| STR_BORDERS_DESC | String anchor: its description. | ref at 0x440B6E0 | string `Fills non-16:9 screen borders with a pattern` | String search | Proven (static) |
+| STR_ASPECT_ENUM | String anchor: the preset enum's name parser (0x45E1C20). | ref at 0x45E1C46 | string `FreeAspect, _16_9, _16_10, _21_9, _32_9, _2_35_1, _2_39_1, _4_3, _5_4, _3_2, _1_1` | String search | Proven (static) |
+| STR_GCLIENT_CONNECT | String anchor: `GClient_RenderCallback` constructor (0x4391FE0). | ref at 0x43920D2 | string `GClient_RenderCallback::ConnectToView Wait for rendering done before attaching to draw callbacks` | String search | Proven (static) |
+
+Signatures for the three CAM_SET rows and for VIEWPORT_ASPECT_APPLY / VIEWPORT_ASPECT_SET start at the function's first byte.
+
+### Globals, constants and fields
+
+| Name | Address or offset | Type | Values | On disk |
+|---|---|---|---|---|
+| Aspect preset | controller +0xC (heap) | int32 | 0 Free Aspect, 1 16:9, 2 16:10, 3 21:9, 4 32:9, 5 2.35:1, 6 2.39:1, 7 4:3, 8 5:4, 9 3:2, 10 1:1 | set to 0 by the constructor (0x4556265) |
+| Preset table | 0x6631FC0 | 11 x {char*, int w, int h, float ratio, pad} | see table above | read-only data |
+| Aspect compare tolerance | 0x539FB88 | float | 0.00001 | read-only, shared with other code: do not change |
+| Margins | margin widget +0xA8..+0xB4, +0xBC | 4 x int32, byte | left, top, right, bottom in 96 dpi units | heap |
+| Camera view rect | camera +0x264..+0x270 | 4 x int32 | left, top, right, bottom in back buffer pixels | heap |
+| Camera full rect | camera +0x274..+0x280 | 4 x int32 | same before clipping | heap |
+| Camera output size | camera +0x284, +0x288 | 2 x int32 | back buffer w, h | heap |
+| View cached size | Gfx_View +0x5BC8, valid byte +0x5BD0 | 2 x int32, byte | last rect size | heap |
+| View forced size | Gfx_View +0x1ADC, +0x1AE0 | 2 x int32 | 0, 0 = use the rect | heap |
+| Game camera manager | 0x870CDF0 | pointer | camera record at +0x10, mode at +0x130 | zero on disk |
+| Render device | 0x8717060 | pointer | back buffer list at +0xFC0, count +0xFC8; buffer size at buffer +0x4C | zero on disk |
+| Border module | 0x8D20060 | pointer | +0x80 texture, +0x88 Enabled (1), +0x8C Style (0 or 1), +0x90 / +0x94 / +0x98 colours; settings file `SB_AspectRatioBorders_Settings.cfg` | zero on disk |
+| UI reference aspect | 0x836224C | float | 16/9, read only by UI code, no writer | 1.7778 |
+| UI safe area gate | 0x836225C | byte | 1 | 01 |
+
+### Looked at and ruled out
+
+| Item | What it really is |
+|---|---|
+| 0x3FC0510 / 0x3FC0540 (16/9 at 0x836224C, 0x5A09880, 9/16 at 0x5A09884, 50 px margins) | UI safe area rect from the camera rect. Follows the rect, does not make it. |
+| 0x3A20AC0, 0x40222E0, 0x40224B0 (virtual, tables 0x6070B00, 0x64BCF00, 0x64BD340), 0x3F60250 | UI layout nodes that scale by the UI reference aspect 0x836224C. |
+| 0x3F83350 | A free or debug camera control that scales movement by aspect over 16/9. |
+| 16/9 immediates in 0x2013A80, 0x201F6C0, 0x2020900 | Camera component constructors: default aspect fields (+0x1E0, +0x2BC, +0x2F0, +0x470). 0x2017160 pushes +0x2BC to a camera record. Not the game view's rect. |
+| Float table 0x60AEF30 (1.333, 1.6, 1.778, 2.35, 2.39) | A list of film aspect ratios, no direct code reference found. |
+| 0x8D00BD4 (16/9 at run time) | Zero on disk, no direct code reference in plain code. Part of some run-time object. Not traced; poking it did nothing. |
+| Other 16/9 values (float 0x7BF5080, double 16/9 at 0x7BF34F0, double 9/16 at 0x6C98B68) | No code reference found. |
+| CAM_SET_ASPECT callers | 0xC00374 game camera from the rect (above); 0x20172CD camera component; 0x406CF95 per-eye, buffer size ratio; 0x3A77C6A..0x3A77F89 six cube faces; 0x3A8581B, 0x3E96946, 0x3EA8095 (1.0), 0x40FA568 secondary views; 0x15C0F3E4 PROTECTED tail call. None passes a fixed 16:9 to the game view. |
+| Other CAM_SET_VIEWRECT callers (0x38D6FF7, 0x38E6DB0, 0x3A77CE1.., 0x3C0DD2E TAA, 0x3E7FA01, 0x3E968EC, 0x3E99F7A sky, 0x3EA81E3, 0x3FBC3BA UI, 0x406B695.. eye loop, 0x406F199, 0x40781FE, 0x438987B `TargetToCameraObstacle`) | Secondary views or the engine's own per-eye cameras. None in protected code. |
+| Protected code writing +0x264 (0xE706B17, 0xED22D36, 0xFB972CE) | Constructors of unrelated objects that zero a field at the same offset. |
+| MGW_WindowThreadPC, CreateSwapChain, ResizeBuffers path | Not where the lock is: the buffer takes any size; the fit happens later in the UI viewport. |
+| "Min Viewport Height" (0x8A81C30), flags 0x8A81C2A / 0x8A81C2C | Read in the eye loop's render scale choice, not in the fit. Not traced. |
+| ITF / UbiArt screen ratio | No ITF-side 16:9 fit found. The game side only reads the rect (0x438CFEF). Gameplay assumptions about a 16:9 play area were not traced. |
+
+### Not found
+
+| Item | State |
+|---|---|
+| Who sets the preset to 16:9 in the shipped game | Not found. Constructor default is 0. Assumed: the protected load-state function with saved state `viewportaspectratio = _16_9`. The probe shows the value. |
+| A tolerance near 1.81 | Does not exist in this code. Expect 17 px side bars at 1920x1061. |
+| Where the viewport state is stored and whether it is saved on exit | Not found (strings `Layouts/PersistentDockables`, `MFM_ViewportDockable-{}`; no loose file in the game folder). |
+| A global pointer straight to the controller | Not looked for; the per-frame hook gives it. |
+| Thread of the viewport update | Assumed the UI / main update thread. Log the thread id in the probe before calling 0x45574C0 from the hook. |
+| UbiArt culling and camera limits with a taller view | Not traced. Run-time check. |
+| Why the 3600x3120 picture sat at rows 552..2577 | Inferred: UI height 3129 against a 3120 buffer. Not proven. |
+
 ## Not found or not verified, in one list
 
 | Item | State |
