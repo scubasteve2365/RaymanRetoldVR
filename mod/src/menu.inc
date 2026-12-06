@@ -16,6 +16,7 @@ struct Settings {
   int camLock = 0;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
+  int eyeShape = 0;          // 0: 16:9 eyes (the game's own shape), 1: the headset's own shape (Free Aspect on the game's viewport); next launch
   int resPct = 100;          // eye resolution, % of the headset's own (OpenXR recommended) pixel count per side; next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
   int hud3d = 0;             // the game's HUD in the 3D world: 0 on its own panel fixed in the room, 1 hidden, 2 in your view (follows your head)
@@ -35,6 +36,7 @@ static void SettingsLoad() {
   g_set.screenMode = std::max(0, std::min(2, (int)IniF("GamePicture8", (float)d.screenMode)));  // key renamed in build 8 so an old Auto starts as 3D world (Steve 2026-12-05: stay in 3D everywhere)
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
+  g_set.eyeShape = IniF("EyeShape", (float)d.eyeShape) != 0 ? 1 : 0;
   g_set.camLock = IniF("CameraTurnLocked", (float)d.camLock) != 0 ? 1 : 0;
   g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution", (float)d.resPct))));
@@ -47,7 +49,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("CameraTurnLocked", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
   IniW("Resolution", (float)g_set.resPct);
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
@@ -81,6 +83,11 @@ static HWND GameWindow() {
 static bool ResolutionSize(int pct, int* w, int* h) {
   int rw, rh, mw, mh;
   if (!XrRecommendedSize(&rw, &rh, &mw, &mh)) { *w = *h = 0; return false; }
+  if (g_set.eyeShape) {  // the headset's own shape and size; the game's viewport goes to Free Aspect so it fills
+    int W = std::max(640, std::min((int)lround(rw * pct / 100.0 / 16.0) * 16, 8192)), H = std::max(360, std::min((int)lround(rh * pct / 100.0 / 2.0) * 2, 8192));
+    *w = W; *h = H; g_freeAspect = 1;
+    return true;
+  }
   double side = sqrt((double)rw * rh * 16.0 / 9.0) * pct / 100.0;  // 16:9 width with the headset's pixel count
   int W = (int)lround(side / 16.0) * 16;
   W = std::max(640, std::min(W, std::min(mw > 0 ? mw : 16384, 8192)));
@@ -105,7 +112,7 @@ static bool ResolutionApplyAtStart() {
   if (!ResolutionSize(g_set.resPct, &w, &h)) { Log("RES headset size not known, game keeps its window's size"); return false; }
   RECT c0; GetClientRect(wnd, &c0);
   LONG_PTR st = GetWindowLongPtrW(wnd, GWL_STYLE);
-  Log("RES game window client %ldx%ld style %#llx; eyes %dx%d (%d%% of the headset's pixel count, 16:9)", c0.right, c0.bottom, (unsigned long long)st, w, h, g_set.resPct);
+  Log("RES game window client %ldx%ld style %#llx; eyes %dx%d (%d%% of the headset's pixel count, %s)", c0.right, c0.bottom, (unsigned long long)st, w, h, g_set.resPct, g_set.eyeShape ? "headset shape, Free Aspect" : "16:9");
   if ((st & WS_POPUP) || !(st & WS_CAPTION)) {
     st = (st & ~(LONG_PTR)WS_POPUP) | WS_OVERLAPPEDWINDOW;
     SetWindowLongPtrW(wnd, GWL_STYLE, st);

@@ -46,7 +46,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 9 (2026-12-05)";
+static const char* kBuild = "build 10 dev (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -857,6 +857,62 @@ static void StageEye(int eye, uint8_t* rec) {
   g_camSetOffset(rec, off);
 }
 
+
+// ---------------- eye shape (HOOK_MAP section 9) ----------------
+// The game fits its picture into the window with an aspect preset on the viewport controller (+0xC: 0 Free Aspect,
+// 1 16:9). With 16:9 a headset-shaped eye gets black bars. GCLIENT_UPDATEVIEW_CALL (exe+4392C49, a call site in .tls)
+// runs every frame with rdx = render callback, r8 = camera: the probe reads the chain there, and freeaspect writes 0
+// (the game's own menu does the same through VIEWPORT_ASPECT_SET). The old value goes back on freeaspect 0 and at exit.
+using UpdViewFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
+static UpdViewFn g_origUpdView;
+using AspApplyFn = void(__fastcall*)(void*);
+static AspApplyFn g_aspApply;
+static uint8_t* g_ctrlVtbl;
+static std::atomic<int> g_freeAspect{0}, g_aspProbe{0}, g_aspApplyReq{0};
+static std::atomic<void*> g_aspCtrl{nullptr};
+static int g_aspOld = -1;
+static bool PtrOk(const void* p, size_t n) {
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!p || !VirtualQuery(p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+  return (const uint8_t*)p + n <= (const uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+}
+static void* AspCtrl(void* cb) {
+  uint8_t* rv = PtrOk((uint8_t*)cb + 0x88, 8) ? *(uint8_t**)((uint8_t*)cb + 0x88) : nullptr;
+  uint8_t* ctrl = rv && PtrOk(rv + 0x138, 8) ? *(uint8_t**)(rv + 0x138) : nullptr;
+  if (!ctrl || !PtrOk(ctrl, 0x50) || *(uint8_t**)ctrl != g_ctrlVtbl) return nullptr;
+  return ctrl;
+}
+static uint64_t __fastcall UpdViewHook(void* a, void* cb, void* cam, void* d) {
+  void* ctrl = AspCtrl(cb);
+  if (ctrl) {
+    g_aspCtrl = ctrl;
+    int* preset = (int*)((uint8_t*)ctrl + 0xC);
+    bool apply = false;
+    if (g_freeAspect && *preset != 0) { if (g_aspOld < 0) g_aspOld = *preset; *preset = 0; apply = true; Log("ASPECT preset %d -> 0 (Free Aspect)", g_aspOld); }
+    if (!g_freeAspect && g_aspOld >= 0) { *preset = g_aspOld; Log("ASPECT preset back to %d", g_aspOld); g_aspOld = -1; apply = true; }
+    if ((apply || g_aspApplyReq.exchange(0)) && g_aspApply) g_aspApply(ctrl);
+  }
+  static DWORD lastLog;
+  if (g_aspProbe > 0 && GetTickCount() - lastLog > 1000) {
+    lastLog = GetTickCount(); g_aspProbe--;
+    uint8_t* c = (uint8_t*)cam; uint8_t* rv = PtrOk((uint8_t*)cb + 0x88, 8) ? *(uint8_t**)((uint8_t*)cb + 0x88) : nullptr;
+    uint8_t* w = rv && PtrOk(rv + 0x90, 8) ? *(uint8_t**)(rv + 0x90) : nullptr;
+    uint8_t* view = PtrOk((uint8_t*)cb + 0x70, 8) ? *(uint8_t**)((uint8_t*)cb + 0x70) : nullptr;
+    int* m = w && PtrOk(w, 0xC0) ? (int*)w : nullptr;
+    Log("ASPECT probe thread %u | ctrl %p vtbl %s preset %d | widget rect %d %d %d %d margins %d %d %d %d set %d dpi %d | cam rect %d %d %d %d full %d %d %d %d size %d %d aspect %.4f | view cache %d %d | same cam %d",
+        GetCurrentThreadId(), ctrl, ctrl ? "ok" : "no", ctrl ? *(int*)((uint8_t*)ctrl + 0xC) : -99,
+        m ? m[8] : -1, m ? m[9] : -1, m ? m[10] : -1, m ? m[11] : -1, m ? m[42] : -1, m ? m[43] : -1, m ? m[44] : -1, m ? m[45] : -1, m ? w[0xBC] : -1, m ? *(int*)(w + 0xB8) : -1,
+        *(int*)(c + 0x264), *(int*)(c + 0x268), *(int*)(c + 0x26C), *(int*)(c + 0x270), *(int*)(c + 0x274), *(int*)(c + 0x278), *(int*)(c + 0x27C), *(int*)(c + 0x280),
+        *(int*)(c + 0x284), *(int*)(c + 0x288), *(float*)(c + 0x104),
+        view && PtrOk(view + 0x5BC8, 8) ? *(int*)(view + 0x5BC8) : -1, view && PtrOk(view + 0x5BC8, 8) ? *(int*)(view + 0x5BCC) : -1,
+        PtrOk((uint8_t*)cb + 0x80, 8) ? (*(void**)((uint8_t*)cb + 0x80) == cam) : -1);
+  }
+  return g_origUpdView(a, cb, cam, d);
+}
+static void AspectRestoreAtExit() {
+  void* ctrl = g_aspCtrl.load();
+  if (ctrl && g_aspOld >= 0 && PtrOk(ctrl, 0x50) && *(uint8_t**)ctrl == g_ctrlVtbl) *(int*)((uint8_t*)ctrl + 0xC) = g_aspOld;
+}
 #include "menu.inc"
 
 static void* __fastcall ViewDataHook(void* view, void* rec, void* out) {
@@ -928,7 +984,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "screensize") { g_scrWrite = (float)atof(arg); g_scrWriteOn = 1; Log("CMD screen size -> %.4f every frame", (float)atof(arg)); }
   else if (c == "state") { g_stateReq = 1; }
   else if (c == "vr") {
-    if (a == "off") { g_vrOn = 0; CaptureEyes(false, nullptr); if (g_stereoMode) *g_stereoMode = 0; Log("CMD vr off (session stays open)"); }
+    if (a == "off") { g_freeAspect = 0; g_vrOn = 0; CaptureEyes(false, nullptr); if (g_stereoMode) *g_stereoMode = 0; Log("CMD vr off (session stays open)"); }
     else { g_vrStarted = true; CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr); }
   }
   else if (c == "fakehz") { g_fakeHz = (float)atof(arg); Log("CMD fake headset rate %.1f (0 = the runtime's)", (float)g_fakeHz); }
@@ -985,6 +1041,9 @@ static void HandleCommand(const std::string& line) {
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
   else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
+  else if (c == "freeaspect") { g_freeAspect = atoi(arg); Log("CMD free aspect %d", (int)g_freeAspect); }
+  else if (c == "aspprobe") { g_aspProbe = atoi(arg) > 0 ? atoi(arg) : 3; }
+  else if (c == "aspapply") { g_aspApplyReq = 1; Log("CMD aspect apply requested"); }
   else if (c == "pace") { XrSetPace(atoi(arg)); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
@@ -1118,6 +1177,17 @@ static DWORD WINAPI StartThread(void*) {
     g_fwSingleton = (uint8_t**)(g_base + 0x87E70C0);
     Log("GLOBAL framework singleton at static exe+87E70C0 (no signature yet; trusted only because the signatures above sit at their HOOK_MAP addresses) now %p", *g_fwSingleton);
   }
+  {
+    Sig sUv{"GCLIENT_UPDATEVIEW_CALL", "48 89 D9 48 89 FA 49 89 F0 E8 ?? ?? ?? ?? 48 89 F9 48 89 F2", 0x4392C40};
+    Sig sAp{"VIEWPORT_ASPECT_APPLY", "56 57 53 48 83 EC 30 48 8B 41 40 48 8B B0 90 00 00 00 48 85 F6 0F 84 ?? ?? ?? ??", 0x45574C0};
+    uint8_t* uv = FindOnce(sUv); uint8_t* ap = FindOnce(sAp);
+    g_ctrlVtbl = g_base + 0x6651B68;
+    if (uv && ap) {
+      void* o = nullptr; bool ok = PatchCallSite(uv + 9, (void*)&UpdViewHook, &o);
+      g_origUpdView = (UpdViewFn)o; g_aspApply = (AspApplyFn)ap;
+      Log("HOOK viewport update call at exe+%X -> exe+%X: %s (aspect apply exe+%X)", (unsigned)(uv + 9 - g_base), o ? (unsigned)((uint8_t*)o - g_base) : 0, ok ? "in place" : "FAILED", (unsigned)(ap - g_base));
+    } else Log("HOOK viewport update NOT FOUND: eye shape stays 16:9");
+  }
   uint8_t* pFrame = FindOnce(sFrame);
   if (pFrame) {
     void* old = nullptr;
@@ -1184,6 +1254,7 @@ static void LoadReal() {
 }
 
 BOOL WINAPI DllMain(HMODULE h, DWORD reason, LPVOID) {
+  if (reason == DLL_PROCESS_DETACH) { AspectRestoreAtExit(); return TRUE; }
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
   g_self = h;
   DisableThreadLibraryCalls(h);
