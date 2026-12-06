@@ -984,6 +984,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
+  else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
   else if (c == "pace") { XrSetPace(atoi(arg)); }
   else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
   else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }

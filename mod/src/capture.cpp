@@ -1,3 +1,5 @@
+#include <intrin.h>
+#include <algorithm>
 // Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
 // Adapted from RiftApartVR's capture.cpp (same author, MIT).
 //
@@ -297,6 +299,26 @@ void CaptureRtLog(int frames) { g_rtFrames = frames; }
 // ---- clear probe: which render targets are cleared each frame, to what colour (the UI layer clears to transparent) ----
 using ClearRtvFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE, const FLOAT*, UINT, const D3D12_RECT*);
 static ClearRtvFn g_origClearRtv;
+// Viewport probe (lab, env RRVR_VP_PROBE): logs each new viewport size with the game code that set it (rva of the caller),
+// to find where the game letterboxes a non-16:9 eye picture. Command vplog n arms it for n new entries.
+using SetVpFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_VIEWPORT*);
+static SetVpFn g_origSetVp;
+std::atomic<int> g_vpLog{0};
+static void STDMETHODCALLTYPE HookSetVp(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_VIEWPORT* vp) {
+  if (g_vpLog > 0 && n && vp) {
+    static std::mutex mu; static std::vector<uint64_t> seen;
+    uintptr_t ra = (uintptr_t)_ReturnAddress(); HMODULE mod = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ra, &mod);
+    uint64_t key = ((uint64_t)(int)vp[0].Width << 40) ^ ((uint64_t)(int)vp[0].Height << 20) ^ ((uint64_t)(int)vp[0].TopLeftY << 8) ^ (ra - (uintptr_t)mod);
+    std::lock_guard<std::mutex> l(mu);
+    if (std::find(seen.begin(), seen.end(), key) == seen.end() && seen.size() < 4000) {
+      seen.push_back(key); g_vpLog--;
+      Log("VP %u viewports, first %.0f,%.0f %.0fx%.0f depth %.2f..%.2f, caller %s+%llX", n, vp[0].TopLeftX, vp[0].TopLeftY, vp[0].Width, vp[0].Height, vp[0].MinDepth, vp[0].MaxDepth,
+          mod == GetModuleHandleW(nullptr) ? "exe" : "other", (unsigned long long)(ra - (uintptr_t)mod));
+    }
+  }
+  g_origSetVp(cl, n, vp);
+}
 static std::atomic<int> g_clearFrames{0};
 static void ClearNote(ID3D12Resource* r, const float* col, const char* how) {
   if (!r) { Log("CLEAR %s unknown view, colour %.2f %.2f %.2f %.2f", how, col[0], col[1], col[2], col[3]); return; }
@@ -574,6 +596,7 @@ static DWORD WINAPI SetupThread(void*) {
       Log("D3D probe hooks OMSetRenderTargets %s Draw %s DrawIndexed %s CreateRenderTargetView %s", MH_StatusToString(MH_EnableHook(lv[46])),
           MH_StatusToString(MH_EnableHook(lv[12])), MH_StatusToString(MH_EnableHook(lv[13])), MH_StatusToString(MH_EnableHook(dv[20])));
       }
+      if (GetEnvironmentVariableA("RRVR_VP_PROBE", nullptr, 0) || GetFileAttributesA("rrvr_vp_probe.txt") != INVALID_FILE_ATTRIBUTES) { MH_CreateHook(lv[21], reinterpret_cast<void*>(&HookSetVp), reinterpret_cast<void**>(&g_origSetVp)); Log("D3D viewport probe %s", MH_StatusToString(MH_EnableHook(lv[21]))); }
       // Clear probe (clearlog): lab builds only, set RRVR_CLEAR_PROBE. Found the per-eye render targets on 2026-12-05; the UI has no own cleared target.
       if (GetEnvironmentVariableA("RRVR_CLEAR_PROBE", nullptr, 0)) {
         void** dv = *reinterpret_cast<void***>(dev);
