@@ -134,6 +134,10 @@ static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, co
   for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
   list->ResourceBarrier(2, b);
   if (e == 1) UiCopy(list);  // both eyes' UI passes are done by the right eye's copy
+  if (e == 1 && g_uiGrabReq.load()) {  // lab: uigrab saves the HUD panel's texture when the HUD is on its own panel
+    int hw, hh, hf;
+    if (ID3D12Resource* ht = (ID3D12Resource*)HudLastTex(&hw, &hh, &hf)) { g_uiGrabReq = 0; GrabRecord(list, ht, D3D12_RESOURCE_STATE_RENDER_TARGET, g_uiGrabPath); }
+  }
   EyeCopyNote(e);
 }
 

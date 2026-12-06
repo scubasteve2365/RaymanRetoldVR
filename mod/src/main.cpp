@@ -46,7 +46,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 10 dev (2026-12-06)";
+static const char* kBuild = "build 10 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;

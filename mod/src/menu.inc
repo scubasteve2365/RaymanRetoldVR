@@ -16,7 +16,7 @@ struct Settings {
   int camLock = 0;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
-  int eyeShape = 0;          // 0: 16:9 eyes (the game's own shape), 1: the headset's own shape (Free Aspect on the game's viewport); next launch
+  int eyeShape = 1;          // 1: the headset's own shape (Free Aspect on the game's viewport, default from build 10), 0: 16:9 eyes as in builds 4 to 9; next launch
   int resPct = 100;          // eye resolution, % of the headset's own (OpenXR recommended) pixel count per side; next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
   int hud3d = 0;             // the game's HUD in the 3D world: 0 on its own panel fixed in the room, 1 hidden, 2 in your view (follows your head)

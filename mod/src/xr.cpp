@@ -494,7 +494,10 @@ static bool UiRecord(ID3D12GraphicsCommandList* list, XrCompositionLayerQuad* ou
   out->subImage.imageRect = {{0, 0}, {w, h}};
   out->pose = g_screenPose;
   float uw = g_screenWidth * g_uiWidthScale;
-  out->size = {uw, uw * h / (float)w};
+  // Eyes in the headset's shape (build 10) give a UI taller than 16:9: keep the 16:9 panel's height, so text stays the
+  // same size and the HUD corners move in rather than up.
+  if (w * 9 < h * 16) out->size = {uw * 9.0f / 16.0f * w / (float)h, uw * 9.0f / 16.0f};
+  else out->size = {uw, uw * h / (float)w};
   return true;
 }
 void XrRecenter() { g_recenter = true; }
