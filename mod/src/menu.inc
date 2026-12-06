@@ -17,7 +17,7 @@ struct Settings {
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int eyeShape = 1;          // 1: the headset's own shape (Free Aspect on the game's viewport, default from build 10), 0: 16:9 eyes as in builds 4 to 9; next launch
-  int resPct = 70;           // eye resolution (build 11: 70, the game's upscaler does not run in VR), % of the headset's own (OpenXR recommended) pixel count per side; next launch
+  int resPct = 100;          // eye resolution (100 again from build 12, Steve: the runtime is the first resolution control), % of the headset's own (OpenXR recommended) pixel count per side; next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
   int hud3d = 0;             // the game's HUD in the 3D world: 0 on its own panel fixed in the room, 1 hidden, 2 in your view (follows your head)
   float hudSize = 1.0f;      // HUD panel width, x the screen's width
@@ -39,7 +39,7 @@ static void SettingsLoad() {
   g_set.eyeShape = IniF("EyeShape", (float)d.eyeShape) != 0 ? 1 : 0;
   g_set.camLock = IniF("CameraTurnLocked", (float)d.camLock) != 0 ? 1 : 0;
   g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
-  g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution11", (float)d.resPct))));
+  g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
   g_set.menuDrop = IniF("MenuDrop", d.menuDrop);
@@ -50,7 +50,7 @@ static void SettingsLoad() {
 }
 static void SettingsSave() {
   IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
-  IniW("Resolution11", (float)g_set.resPct);  // key renamed in build 11 so every install starts at the new default
+  IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }

@@ -36,6 +36,12 @@
         "name": "openxr_loader.dll"
       }
     ],
-    "documents_folder": ""
+    "documents_folder": "",
+    "logs": [
+      {
+        "root": "game",
+        "path": "RaymanRetoldVR.ini"
+      }
+    ]
   }
 }

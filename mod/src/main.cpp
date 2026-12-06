@@ -14,7 +14,7 @@
 //       screensize <m> write the engine's stereo screen size global (metres)
 //       state          log the current values of every global the probe knows
 //   probe 2 adds:
-//       snap <name>    copy the game's back buffer at the next Present to C:\VRLab\evidence\RaymanRetoldVR\snaps\<name>.bmp
+//       snap <name>    copy the game's back buffer at the next Present to C:\VRLab\evidence\RaymanRetoldVR\<date>\<name>.bmp
 //       poke <rva> <b|i|f> <value>   write exe+rva every frame (bisecting engine settings); unpoke <rva|all>
 //       peek <rva> <b|i|f>           log the value at exe+rva
 //   and takes the screen size global from eye distance + 4 (probe 1 decoded the wrong operand)
@@ -47,7 +47,7 @@ static const char* kVersionNames[] = {
 };
 
 void SlInstall(); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
-static const char* kBuild = "build 11 (2026-12-06)";
+static const char* kBuild = "build 12 dev (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -1012,6 +1012,13 @@ static DWORD WINAPI VrStartThread(void*) {
 }
 
 // ---------------- commands ----------------
+// Lab captures go in evidence\RaymanRetoldVR\<date> (RULES.md "Cleaning up evidence", Steve 2026-12-06).
+static std::string SnapDir() {
+  SYSTEMTIME st; GetLocalTime(&st);
+  char d[96]; snprintf(d, sizeof d, "C:/VRLab/evidence/RaymanRetoldVR/%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+  CreateDirectoryA("C:/VRLab/evidence/RaymanRetoldVR", nullptr); CreateDirectoryA(d, nullptr);
+  return d;
+}
 static void HandleCommand(const std::string& line) {
   char cmd[64] = {}, arg[64] = {};
   if (sscanf(line.c_str(), "%63s %63s", cmd, arg) < 1) return;
@@ -1035,7 +1042,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "menu") { if (a == "off") MenuClose(); else MenuOpen(); }
   else if (c == "menusnap") {  // lab: save the menu picture as a BMP in the snaps folder
     std::lock_guard<std::mutex> l(g_menuMu); MenuDraw();
-    std::string p = "C:/VRLab/evidence/RaymanRetoldVR/snaps/" + (a.empty() ? std::string("menu") : a) + ".bmp";
+    std::string p = SnapDir() + "/" + (a.empty() ? std::string("menu") : a) + ".bmp";
     MenuSaveBmp(p); Log("CMD menu picture -> %s", p.c_str()); }
   else if (c == "depth") { g_depth = (float)atof(arg); Log("CMD stage depth %.2f", (float)g_depth); }
   else if (c == "planed") { g_planeD = (float)atof(arg); Log("CMD stage plane distance %.2f (0 = auto, last auto %.2f)", (float)g_planeD, g_lastPlaneD); }
@@ -1062,7 +1069,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uiskip") { int a1 = 0, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_uiSkipMenu = a1; g_uiSkipHud = b1; Log("CMD skip UI: menus/video %d, HUD %d (0 draw, 1 left, 2 right, 3 both eyes, 4 always)", a1, b1); }
   else if (c == "latefind") { g_lateFind = arg[0] ? atoi(arg) : 1; }
   else if (c == "lateskip") { g_lateSkip = atoi(arg); Log("CMD skip UI combine in post %d", (int)g_lateSkip); }
-  else if (c == "uigrab") { std::string p = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (a.empty() ? std::string("ui") : a) + ".bmp"; std::wstring w(p.begin(), p.end()); CaptureGrabUi(w.c_str()); Log("CMD grab the UI copy -> %s", p.c_str()); }
+  else if (c == "uigrab") { std::string p = (SnapDir() + "/") + (a.empty() ? std::string("ui") : a) + ".bmp"; std::wstring w(p.begin(), p.end()); CaptureGrabUi(w.c_str()); Log("CMD grab the UI copy -> %s", p.c_str()); }
   else if (c == "uislotfind") { unsigned off = 0x375C0; int dep = 2, span = 0x200; sscanf(line.c_str(), "%*s %x %d %x", &off, &dep, &span); g_findSpan = span; g_slotFindDepth = dep; g_slotFindOff = (int)off; }
   else if (c == "clearlog") { CaptureClearLog(arg[0] ? atoi(arg) : 1); }
   else if (c == "posetest") { float d = 0; int md = 0, lg = 8; sscanf(line.c_str(), "%*s %f %d %d", &d, &md, &lg); g_poseTestDeg = d; g_poseTestMode = md; g_poseTestLog = lg; Log("CMD pose test %.1f deg mode %d", d, md); }
@@ -1103,7 +1110,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "backsign") { g_backSign = atoi(arg) < 0 ? -1 : 1; Log("CMD camera row 2 sign %d", (int)g_backSign); }
   else if (c == "fovh") { g_fovHorizontal = atoi(arg); Log("CMD record fov horizontal %d", (int)g_fovHorizontal); }
   else if (c == "snap") {
-    std::string dir = "C:/VRLab/evidence/RaymanRetoldVR/snaps";
+    std::string dir = SnapDir();
     CreateDirectoryA("C:/VRLab/evidence/RaymanRetoldVR", nullptr); CreateDirectoryA(dir.c_str(), nullptr);
     std::string path = dir + "\\" + (a.empty() ? std::string("snap") : a) + ".bmp";
     std::wstring w(path.begin(), path.end());
@@ -1112,14 +1119,14 @@ static void HandleCommand(const std::string& line) {
   }
   else if (c == "trace") { CaptureTrace(atoi(arg) > 0 ? atoi(arg) : 1); Log("CMD trace copies for %d frames", atoi(arg) > 0 ? atoi(arg) : 1); }
   else if (c == "grabeyes") {
-    std::string path = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (a.empty() ? std::string("eyes") : a);
+    std::string path = (SnapDir() + "/") + (a.empty() ? std::string("eyes") : a);
     std::wstring w(path.begin(), path.end());
     CaptureGrabEyes(w.c_str()); Log("CMD grab both eyes of the next frame -> %s_0/_1.bmp", path.c_str());
   }
   else if (c == "grabcopy") {
     char ns[64] = {}; int k = 0;
     sscanf(line.c_str(), "%*s %d %63s", &k, ns);
-    std::string path = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (ns[0] ? ns : "grab") + ".bmp";
+    std::string path = (SnapDir() + "/") + (ns[0] ? ns : "grab") + ".bmp";
     std::wstring w(path.begin(), path.end());
     CaptureGrabCopy(k, w.c_str()); Log("CMD grab big copy #%d -> %s", k, path.c_str());
   }

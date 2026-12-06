@@ -11,5 +11,5 @@ for t in "$@"; do
   $L cmd "poke $2 $3 $4" >/dev/null
   x=$(fpsnow)
   $L cmd "poke $2 $3 $5" >/dev/null; sleep 0.3; $L cmd "unpoke all" >/dev/null
-  echo "SETCOST $1 base $b test $x" | tee -a C:/VRLab/evidence/RaymanRetoldVR/snaps/setcost.txt
+  echo "SETCOST $1 base $b test $x" | tee -a C:/VRLab/evidence/RaymanRetoldVR/$(date +%Y-%m-%d)/setcost.txt
 done
