@@ -282,3 +282,23 @@ Steve, build 8 run on RigA (16:16 to 16:29, `riga_20261205_165001_RaymanRetoldVR
 - **Head prediction**: paced, XrLocateEyes used g_frameTime + period, read before the worker's xrBeginFrame sets g_frameTime, so the target time could be one frame off at random. Build 9 uses the latest xrWaitFrame's display time (`predict n` adds periods).
 - Build 9 checks on RigB: pairing 6 of 6 (`snaps\b9p_log.txt`), stereo dy 0 (`snaps\b9_*`), camlock and sharpen commands logged.
 - **Hidden settings list** (Steve asked 2026-12-05 evening): all 154 engine settings with their globals are in `re\settings_globals.txt` (from the registration functions); the menu shows about 20 (see "Graphics menu" above). Next: measure on/off cost of shading rate (VRS), contact shadows, SSR, RT diffuse/sun shadows/RTXDI/ray reconstruction, volumetric clouds, shadow distance and cascades, detail and LOD tiers, TAA mode on RigB, then menu rows for the ones that help.
+
+## Hidden settings cost, 2026-12-05 19:35 to 19:44 (buildid 26720422, RigB RTX 4090, build 9, both eyes 5216x2934, pace 0, fps 300, standing in the treehouse hub)
+
+`tools\settings_cost.sh` (poke the global every frame, two 2 s TICK windows each, baseline right before), `snaps\setcost.txt`. Current values read first: Raytracing Enabled (0x8460ED0) 1, RT diffuse 0, RT sun shadows 0, ray reconstruction 0, reflection probes 0, contact shadows 0 0 0, volumetric clouds 1/3, shadow distance 300, cascades 4, cloud shadows 1, SSS 1, vegetation 1, object detail 1.0, character detail 1.414, vista distance 900, TAA mode 2, post effect scale 0.875, local exposure 2, RT probe updates 256, shading rate float 1.0.
+| Change | base fps | test fps |
+|---|---|---|
+| Raytracing Enabled 1 -> 0 | 69.21 | 58.08 (slower) |
+| Volumetric clouds off | 69.66 | 69.33 |
+| Sub-surface scattering off | 69.03 | 69.63 |
+| Shadow distance 300 -> 100 | 69.34 | 69.32 |
+| Cloud shadows off | 69.20 | 69.37 |
+| Vegetation 1 -> 0 | 69.19 | 69.33 |
+| Character detail 1.41 -> 1 | 69.39 | 69.35 |
+| Object detail 1 -> 0.5 | 69.40 | 69.53 |
+| Vista distance 900 -> 300 | 69.45 | 69.38 |
+| Post effect scale 0.875 -> 0.7 | 69.19 | 70.00 |
+- **Writing local exposure (0x845C5F0) 2 -> 0 crashed the game at once** (19:43:42, no dump). Its callback is plain but other code reads it; never poke it.
+- Most writes changed nothing measurable: either not used in this scene, or the global alone does not apply without the (often protected) callback. Not verified which.
+- 19:46 relaunch did not start (Ubisoft start race twice); Death Stranding took RigB at 19:48, so the ray tracing picture check and the RT probe update test are not done.
+- Reading: "Raytracing Enabled" 0 is most likely the engine's software (compute) tracing fallback for its GI, which is slower than hardware RT on an RTX card; that fits 69 -> 58 fps. Not verified by picture. The ray tracing the game uses is its GI (menu: Global illumination quality and resolution); RT specular is a menu row (Off), RT diffuse, RT sun shadows, ray reconstruction and RT reflection probes read 0 (off).
