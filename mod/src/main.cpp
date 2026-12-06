@@ -38,6 +38,7 @@
 #pragma comment(lib, "ole32.lib")
 #include <MinHook.h>
 #include "capture.h"
+#include "hud.h"
 #include "xr.h"
 
 extern "C" uintptr_t g_realVersion[17] = {};
@@ -45,7 +46,7 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-static const char* kBuild = "build 5 (2026-12-04)";
+static const char* kBuild = "build 9 (2026-12-05)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -147,7 +148,22 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 // Screen: the game's picture flat on a panel fixed in the room, seen whole (menus, videos, splash screens; Steve
 // 2026-12-04, STANDARDS.md "Phase 1: build 1" item 12). Both eyes from the game's own camera with no eye distance.
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
-static std::atomic<int> g_panelAuto{0};   // what Auto picks now (1 = screen), set by the detector
+static std::atomic<int> g_panelAuto{0};
+static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
+static std::atomic<float> g_sharpen{-1.f};
+static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
+static std::atomic<int> g_orderLog{0};
+// Pose pairing (build 8): each picture goes to the headset with the head pose it was drawn with. The eye cameras of a
+// frame are kept in a ring by camera sequence; when the right eye's copy is recorded, the sequence it was drawn with
+// (newest minus g_pairLag) is noted, and the submit at that frame's Present sends that pair. Without it, a game that
+// runs ahead of its Present (GPU bound, below the headset rate) sent the next frame's pose with a picture (2026-12-05).
+struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; };
+static DrawnPair g_pairRing[16], g_pairPending;
+static std::atomic<uint32_t> g_camSeq{0}, g_copySeq{0};
+static std::atomic<int> g_pairMode{1}, g_pairLag{0};
+static std::mutex g_pairLock;          // lab: log the order of head read, camera, eye copy and submit for n submits
+static std::atomic<int> g_hud3d{0};       // 0: the game's HUD is hidden while you play in the 3D world (it would follow your head), 1: shown
+static std::atomic<int> g_stateScreen{1}; // the current gameplay state is a menu, loading or video state (from the table below)   // what Auto picks now (1 = screen), set by the detector
 static std::atomic<int> g_panelNow{0};    // this frame
 static float g_savedEyeDist = -1;
 static std::atomic<int> g_autoVr{1};        // start VR by itself about 2 s after the first frame
@@ -209,6 +225,181 @@ static void LogState(uint8_t* app) {
         *(float*)(fw + 0xD8), *(float*)(fw + 0xDC));
 }
 
+
+// ---------------- gameplay state (HOOK_MAP section 8): which screen the game is on ----------------
+// GameplayState singleton component: comp+0x28 is the current state index. Indexes are given out by name at start-up,
+// so each state's index is read from its global + 8. Static addresses, trusted only when the section 8 signatures
+// sit at their map addresses (checked at start).
+static bool g_stateOk;
+struct StateDef { const char* name; uint32_t rva; int screen; };  // screen: 1 = flat screen in Auto, 0 = 3D world
+static const StateDef kStates[] = {
+  {"Default", 0x87CA6E8, 0}, {"Loading", 0x8D1CED8, 1}, {"Sequence", 0x8D1CEF8, 0}, {"CinematicSequence", 0x8D1CCB0, 0},
+  {"LevelSequence", 0x8D1CF08, 0}, {"ProgressionExecution", 0x8D1CF18, 1}, {"QuickNavigation", 0x8D1CF78, 1}, {"Shop", 0x8D1CF88, 1},
+  {"GenericNoInput", 0x8D1CF68, 0}, {"GenericUI", 0x8D1CF98, 1}, {"GenericUIandPause", 0x8D1CEB8, 1}, {"Popup", 0x8D1CFA8, 1},
+  {"MainMenu", 0x8D1CFB8, 1}, {"PostLoading", 0x8D1CF28, 0}, {"PortalAnimation", 0x8D1CFC8, 0}, {"NPCInteraction", 0x8D1CFD8, 0},
+  {"PauseMenu", 0x8D1CCA0, 1}, {"8bitMenu", 0x8D1CF38, 1}, {"IntraLevelTransition", 0x8D1CF48, 0}, {"LoadingSequence", 0x8D1CF58, 1},
+  {"LoadingRequested", 0x8D1CFE8, 1}};
+static bool Readable(const void* p, size_t n) {
+  if (!p || (uintptr_t)p < 0x10000) return false;
+  MEMORY_BASIC_INFORMATION mbi{};
+  if (!VirtualQuery(p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+  return (uint8_t*)p + n <= (uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+}
+// Returns the current state index, or -1 when it cannot be read (before the world exists).
+static int ReadGameplayState() {
+  if (!g_stateOk) return -1;
+  uint8_t* P = *(uint8_t**)(g_base + 0x8A385B0);
+  if (!Readable(P + 0xA8, 8)) return -1;
+  uint8_t* M = *(uint8_t**)(P + 0xA8);
+  if (!Readable(M, 16)) return -1;
+  uint32_t key = *(uint32_t*)(g_base + 0x87CA6BC);
+  if (key == 0xFFFFFFFF) return -1;
+  uint32_t n = *(uint32_t*)(M + 0x0C);
+  uint8_t* entries = *(uint8_t**)M;
+  if (!n || n > 100000 || !Readable(entries, (size_t)n * 24 + n * 4 + (2 * n - 1) * 4)) return -1;
+  uint32_t* next = (uint32_t*)(entries + (size_t)n * 24);
+  uint32_t* buckets = next + n;
+  uint64_t p = (uint64_t)key * 0x9E3779B97F4A7C19ull;
+  uint32_t hsh = (uint32_t)(p >> 32) ^ (uint32_t)p;
+  uint32_t idx = buckets[hsh % (2 * n - 1)];
+  for (int guard = 0; guard < 64 && idx < n; guard++) {
+    if (*(uint32_t*)(entries + (size_t)idx * 24) == key) {
+      uint8_t* comp = *(uint8_t**)(entries + (size_t)idx * 24 + 8);
+      if (!Readable(comp + 0x28, 4)) return -1;
+      return *(int32_t*)(comp + 0x28);
+    }
+    idx = next[idx];
+  }
+  return -1;
+}
+static const StateDef* StateByIndex(int idx) {
+  if (idx < 0) return nullptr;
+  for (auto& s : kStates) if (*(int32_t*)(g_base + s.rva + 8) == idx) return &s;
+  return nullptr;
+}
+static std::atomic<int> g_videoFrames{0};   // WebM frame uploads, counted by the hook below
+static int g_stateLast = -2, g_videoQuiet = 1000;
+// Every frame while VR is on: sets g_panelAuto from the gameplay state and whether a video is playing.
+static void UpdateAuto() {
+  // The state read walks a hash map with VirtualQuery guards (0.3 ms); every 6th frame is plenty (12 times a second at 72 Hz).
+  static int tick, st = -1;
+  if (tick++ % 6 == 0) st = ReadGameplayState();
+  int vf = g_videoFrames.exchange(0);
+  g_videoQuiet = vf > 0 ? 0 : std::min(g_videoQuiet + 1, 1000);
+  bool video = g_videoQuiet < 36;  // a video frame uploaded in about the last half second
+  const StateDef* d = StateByIndex(st);
+  // Measured 2026-12-05: in play (state Default) a WebM widget of the HUD uploads frames all the time (the animated
+  // portrait), so a playing video only counts outside Default; full-screen videos run in their own states (LoadingSequence).
+  if (d && d->rva == 0x87CA6E8) video = false;
+  int want = video ? 1 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
+  g_stateScreen = want;
+  if (st != g_stateLast) { g_stateLast = st; Log("STATE gameplay state %d %s", st, d ? d->name : "(unknown)"); }
+  static int lastWant = -1; static bool lastVideo;
+  if (want != lastWant || video != lastVideo) { lastWant = want; lastVideo = video; Log("AUTO picture %s (state %s, video %s)", want ? "Screen" : "3D world", d ? d->name : "unknown", video ? "playing" : "no"); }
+  g_panelAuto = want;
+}
+
+// ---------------- 2D UI drawers (HOOK_MAP section 8) ----------------
+// Gfx_UINodeRenderer::Internal::OnDrawUI (menus, title text, videos) and SB::OnDrawUI (the game's HUD) run once per eye
+// inside Gfx_ViewHelper::RenderUI. Lab: skip them per eye to see what each draws.
+using DrawUiFn = void(__fastcall*)(void*, void*, void*, void*, void*, void*);
+static DrawUiFn g_origOnDrawUI, g_origSbDrawUI;
+using WebmFn = void(__fastcall*)(void*);
+static WebmFn g_origWebm;
+static std::atomic<int> g_uiSkipMenu{0}, g_uiSkipHud{0};  // 0 draw, 1 skip left, 2 skip right, 3 skip both eyes, 4 skip always
+static std::atomic<int> g_uiLog{0};
+static std::atomic<int> g_uiTarget{0};   // lab: write slot+0x3466E = 1 so RenderUI picks the global UI target (HOOK_MAP 8 probe 4)
+static thread_local int t_menuCalls, t_hudCalls;
+static thread_local bool t_skipEyeUi;
+static std::atomic<int> g_slotFindOff{-1}, g_slotFindDepth{2};
+extern int g_findSpan;
+static uint8_t* UiSlot(uint8_t* view) {
+  // slot = *(view+0xFCB0) + frameSlot*0x4B6D0, frameSlot = *(int*)(view + 0xFCC4 + tls[0x1B1]*4), tls from gs:[0x58][*(exe+0x8D65780)]
+  if (!Readable(view + 0xFCB0, 0x20)) return nullptr;
+  uint8_t** tlsArr = (uint8_t**)__readgsqword(0x58);
+  uint32_t ti = *(uint32_t*)(g_base + 0x8D65780);
+  if (!tlsArr || ti > 4096) return nullptr;
+  uint8_t* tls = tlsArr[ti];
+  if (!Readable(tls + 0x1B1, 1)) return nullptr;
+  int fs = *(int*)(view + 0xFCC4 + tls[0x1B1] * 4);
+  uint8_t* slot = *(uint8_t**)(view + 0xFCB0) + (int64_t)fs * 0x4B6D0;
+  return Readable(slot + 0x4B5E0, 4) ? slot : nullptr;
+}
+static int UiEye(void* a1, void* a2) {
+  void* args[2] = {a1, a2};
+  for (void* a : args) if (Readable((uint8_t*)a + 0x1AF0, 4)) { int e = *(int*)((uint8_t*)a + 0x1AF0); if (e >= 0 && e <= 2) return e; }
+  return -1;
+}
+static bool UiSkip(int mode, int eye) { return mode == 4 || (mode == 3 && eye > 0) || (mode == 1 && eye == 1) || (mode == 2 && eye == 2); }
+// Steve, 2026-12-05: nothing may follow the headset. In the 3D world the game draws its HUD into each eye at screen depth,
+// so it rides along with your head; hide it there unless the player turns it on. Menus and pause go to the fixed screen (Auto).
+// In a menu state with the picture forced to 3D world the UI still draws, or the menu could not be used.
+static bool UiHide3D() { return g_vrOn && !g_panelNow && !g_hud3d && !g_stateScreen; }
+// Steve, 2026-12-05 (build 7 test): in the 3D world every piece of the game's UI goes on the fixed panel (HUD, pause and
+// other menus, loading screens, videos), never on the head, and nothing switches to the flat screen. True while the
+// 3D world is shown and the HUD is not set to follow the head.
+static bool UiOnPanel3D() { return g_vrOn && !g_panelNow && !g_hud3d; }
+static void __fastcall HookOnDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+  int eye = (t_menuCalls++ & 1) ? 2 : 1;  // measured: first call of each pair draws the left eye
+  int sfo = g_slotFindOff.exchange(-1);
+  if (sfo >= 0) { uint8_t* slot = UiSlot((uint8_t*)a2); if (slot) { int se = *(int*)(slot + 0x4B5E0);
+      uint64_t* q = (uint64_t*)(slot + se * 0x7570 + sfo); Log("UISLOT raw %llx %llx %llx %llx %llx %llx %llx %llx", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+      for (int k = 0; k < 6; k++) { uint8_t* o = (uint8_t*)q[k]; if (Readable(o, 0x40)) { uint64_t* r = (uint64_t*)o; Log("UISLOT  [%d] %p: %llx %llx %llx %llx %llx %llx %llx %llx", k, o, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]); } } Log("UISLOT eye %d slot %p, scanning slot+eye*0x7570+0x%X", se, slot, sfo); CaptureFindRt(slot + se * 0x7570 + sfo, g_slotFindDepth); } }
+  if (g_uiLog > 0) { g_uiLog--; Log("UI menus/video drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
+  if (UiSkip(g_uiSkipMenu, eye) || t_skipEyeUi) return;
+  int how = HudEnter(eye, UiOnPanel3D(), !g_stateScreen, "menus");
+  if (how) g_origOnDrawUI(a1, a2, a3, a4, a5, a6);
+  HudLeave(how, "menus");
+}
+static void __fastcall HookSbDrawUI(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+  int eye = (t_hudCalls++ & 1) ? 2 : 1;
+  if (g_uiLog > 0) { g_uiLog--; Log("UI HUD drawer a1 %p a2 %p a3 %p eye %d (view+0x1AF0) thread %lu", a1, a2, a3, eye, GetCurrentThreadId()); }
+  if (UiSkip(g_uiSkipHud, eye) || t_skipEyeUi) return;
+  int how = HudEnter(eye, UiOnPanel3D(), !g_stateScreen, "HUD");
+  if (how) g_origSbDrawUI(a1, a2, a3, a4, a5, a6);
+  HudLeave(how, "HUD");
+}
+static std::atomic<void*> g_webmLast{nullptr};
+static std::atomic<int> g_webmWidgets{0}, g_webmUploads{0};
+// Gfx_ViewHelper::RenderUI (0x40C1C90), once per eye: picks the UI's target (0x4072770) before any drawer runs.
+// slot+0x3466E == 1 makes it pick the engine's global UI target instead of the eye picture (HOOK_MAP 8, probe 4).
+using RenderUiFn = void(__fastcall*)(void*);
+static RenderUiFn g_origRenderUI;
+static thread_local int t_renderUiCalls;
+static void __fastcall HookRenderUI(void* job) {
+  int mode = g_uiTarget;  // 1: both eyes to the global target, 2: left eye only (right eye draws no UI)
+  int eye = (t_renderUiCalls++ & 1) ? 2 : 1;
+  uint8_t* view = Readable((uint8_t*)job + 8, 8) ? *(uint8_t**)((uint8_t*)job + 8) : nullptr;
+  uint8_t* slot = (mode && view) ? UiSlot(view) : nullptr;
+  uint8_t old = 0;
+  if (slot) {
+    int se = *(int*)(slot + 0x4B5E0); if (se == 1 || se == 2) eye = se;
+    old = slot[0x3466E]; slot[0x3466E] = 1;
+    static int told; if (told++ < 6) Log("UI RenderUI job %p view %p slot %p eye %d flag was %d, slot+0x140 %p", job, view, slot, eye, old, *(void**)(slot + 0x140));
+  }
+  t_skipEyeUi = (mode == 2 && eye == 2);
+  g_origRenderUI(job);
+  t_skipEyeUi = false;
+  if (slot) slot[0x3466E] = old;
+}
+// Gfx_PostEffectUI::RenderLate (0x3C21340): the UI blur and combine in post. The game draws its UI early (byte 0x845C63E == 1,
+// RenderUIEarly) into its own target and joins it to the picture in post. Lab: find that target in its arguments, or skip it.
+static DrawUiFn g_origRenderLate;
+static std::atomic<int> g_lateFind{0}, g_lateSkip{0};
+static void __fastcall HookRenderLate(void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+  if (g_lateFind > 0) { g_lateFind--; Log("UILATE call a1 %p view %p res %p tex %p", a1, a2, a3, a4); CaptureFindRt(a3, 2); CaptureFindRt(a4, 2); }
+  if (g_lateSkip) return;
+  g_origRenderLate(a1, a2, a3, a4, a5, a6);
+}
+static void __fastcall HookWebm(void* impl) {
+  ++g_videoFrames; ++g_webmUploads;
+  if (g_webmLast.exchange(impl) != impl) ++g_webmWidgets;  // changes of uploader: about 0 with one widget, high with several
+  g_origWebm(impl);
+}
+
+static std::atomic<int> g_submitOn{1};  // lab: 0 skips the copy to the headset (eyes still copied out)
+static int64_t g_modTicks, g_autoTicks;                // the mod's own time in FrameHook, this tick window
+static void LogGameSettingsIfChanged();
 static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   uint8_t* app = (uint8_t*)appv;
   LARGE_INTEGER now; QueryPerformanceCounter(&now);
@@ -220,6 +411,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     if (hz > 0) { *g_limitMin = hz; *g_limitMax = hz; }
   }
   if (g_vrOn && g_stereoMode) *g_stereoMode = 4;
+  if (g_vrOn) { LARGE_INTEGER a0, a1; QueryPerformanceCounter(&a0); UpdateAuto(); QueryPerformanceCounter(&a1); g_autoTicks += a1.QuadPart - a0.QuadPart; }
   if (g_vrOn) {
     int pm = g_panelMode, want = pm == 2 ? 1 : pm == 1 ? 0 : (int)g_panelAuto;
     if (want != g_panelNow) {
@@ -232,15 +424,22 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
       else if (g_savedEyeDist >= 0) { *g_eyeDist = g_savedEyeDist; g_savedEyeDist = -1; }
     }
   }
+  if (g_vrOn) XrPaceWait();
+  if (g_vrOn && g_base && g_sharpen >= 0) *(float*)(g_base + 0x8CA6750) = g_sharpen;
+  ++g_gameFrameNo;
+  { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
+  if (g_orderLog > 0) Log("ORDER head pose read, game frame %u, thread %u", g_gameFrameNo.load(), GetCurrentThreadId());
   if (g_focusSleepOff && app) app[0x64B] = 0;
   if (g_focusKeep && g_vrOn && app) app[0x64A] = 1;
   int sw = g_stereoWrite; if (sw >= 0 && g_stereoMode) *g_stereoMode = sw;
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
   if (g_scrWriteOn && g_screenSize) *g_screenSize = g_scrWrite;
   ApplyPokes();
+  LARGE_INTEGER pre; QueryPerformanceCounter(&pre); g_modTicks += pre.QuadPart - now.QuadPart;
 
   uint64_t r = g_origFrame(appv, a2, a3, a4);
+  LARGE_INTEGER post; QueryPerformanceCounter(&post);
 
   g_totalFrames++;
   if (g_autoVr && !g_vrStarted && g_totalFrames == 120) { g_vrStarted = true; Log("VR starting by itself"); CreateThread(nullptr, 0, VrStartThread, nullptr, 0, nullptr); }
@@ -269,6 +468,18 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
         s.hist[0], s.hist[1], s.hist[2], s.hist[3], speed, s.modeSeen, s.modeChanges, step, ts,
         s.frames ? s.rawSum / s.frames * 1000 : 0, s.rawMax * 1000, s.interpMin, s.interpMax,
         app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f, g_totalFrames);
+    {
+      LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
+      double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
+      char stg[200]; XrSubmitStages(stg, sizeof stg, subN);
+      Log("MODCOST submit stages ms: %s | xrEndFrame %.3f ms per submit (on the XR thread unless endworker 0) | auto %.3f ms per frame", stg, subN ? XrEndFrameMs() / subN : XrEndFrameMs() * 0, s.frames ? g_autoTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0); g_autoTicks = 0;
+      Log("MODCOST per frame: frame hook %.3f ms, headset submit %.3f ms (of it waiting %.3f ms) over %d submits | game frame %.2f ms",
+          s.frames ? g_modTicks * 1000.0 / g_qpf.QuadPart / s.frames : 0, subN ? subMs / subN : 0, subN ? waitMs / subN : 0, subN,
+          s.frames ? el * 1000.0 / s.frames : 0);
+      g_modTicks = 0;
+      { int up = g_webmUploads.exchange(0), sw = g_webmWidgets.exchange(0); if (up) Log("VIDEO WebM frame uploads %d, uploader changes %d (2 s)", up, sw); }
+      LogGameSettingsIfChanged();
+    }
     if (g_vrOn) {
       unsigned long long pairs = 0, missing = 0; CaptureEyeStats(&pairs, &missing);
       Log("EYESTAT pairs %llu frames without both eyes %llu (totals) | limit %.2f", pairs, missing, g_limitMin ? *g_limitMin : -1.f);
@@ -344,6 +555,9 @@ static float g_lastPlaneD = 10.f;
 static std::atomic<int> g_recenterHead{1};
 static float g_headPose[2][7], g_headTan[2][4];
 static bool g_headValid;
+static std::mutex g_headLock;
+static uint32_t g_headSeq;
+static thread_local uint32_t g_headSeqSeen;
 static float g_origin[3], g_originYaw;
 
 static void QRot(const float q[4], const float v[3], float out[3]) {
@@ -404,12 +618,29 @@ static void EffectsOff() {
   if (!g_base) return;
   uint8_t* mb = (uint8_t*)(g_base + 0x8CA69C0); uint8_t* ca = (uint8_t*)(g_base + 0x8455FC8);
   int32_t* bl = (int32_t*)(g_base + 0x8455F90); uint8_t* ao = (uint8_t*)(g_base + 0x848AFF9);
+  uint8_t* vg = (uint8_t*)(g_base + 0x8CA6B80); uint8_t* dof = (uint8_t*)(g_base + 0x8CA6899);
+  Log("FX vignette %d -> 0, depth of field %d -> 0, sharpening global reads %d / %.3f", *vg, *dof, *(int32_t*)(g_base + 0x8CA6750), *(float*)(g_base + 0x8CA6750));
+  *vg = 0; *dof = 0;
   Log("FX VR-unfriendly effects off: motion blur %d -> 0, chromatic aberration %d -> 0, bloom %d -> 0, ambient occlusion %d -> 0 (SSR global not found, film grain not in this game)",
       *mb, *ca, *bl, *ao);
   *mb = 0; *ca = 0; *bl = 0; *ao = 0;
 }
+static void LogGameSettingsIfChanged() {
+  if (!g_base) return;
+  static int32_t last[12]; static bool have;
+  const uint32_t rv[12] = {0x8469A04, 0x8469A08, 0x8CAE4B8, 0x8A81B81, 0x8452850, 0x848AFF9, 0x8CA6899, 0x8CA69C0, 0x8455FC8, 0x8455F90, 0x8CA6B80, 0x836223C};
+  const bool byte_[12] = {0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0};
+  int32_t now[12];
+  for (int i = 0; i < 12; i++) now[i] = byte_[i] ? *(uint8_t*)(g_base + rv[i]) : *(int32_t*)(g_base + rv[i]);
+  if (have && !memcmp(now, last, sizeof now)) return;
+  bool first = !have; have = true; memcpy(last, now, sizeof now);
+  if (!first) LogGameSettings();
+}
 static void HeadForFrame() {
-  g_headValid = XrLocateEyes(g_headPose, g_headTan);
+  float np[2][7], nt[2][4];
+  bool ok = XrLocateEyes(np, nt);
+  if (ok) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(g_headPose, np, sizeof np); memcpy(g_headTan, nt, sizeof nt); ++g_headSeq; }
+  g_headValid = ok;
   if (!g_headValid) return;
   if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) {  // the right eye gets the left eye's view mirrored, as in real headsets
     g_headTan[e][0] = g_fakeTan[e ? 1 : 0]; g_headTan[e][1] = g_fakeTan[e ? 0 : 1]; g_headTan[e][2] = g_fakeTan[2]; g_headTan[e][3] = g_fakeTan[3];
@@ -426,6 +657,7 @@ static void HeadForFrame() {
   static int seenRecenter = -1;
   int rc = XrRecenterCount();
   if (rc != seenRecenter) { seenRecenter = rc; g_recenterHead = 1; }
+  if (g_recenterHead.load()) g_camLockGrab = 1;
   if (g_recenterHead.exchange(0)) {
     for (int i = 0; i < 3; i++) g_origin[i] = (g_headPose[0][4 + i] + g_headPose[1][4 + i]) * 0.5f;
     float f[3], fw[3] = {0, 0, -1}; QRot(g_headPose[0], fw, f);
@@ -441,20 +673,73 @@ static void LogRecord(const char* tag, int eye, const uint8_t* r) {
       *(float*)(r + 0xF8), *(float*)(r + 0xFC), *(float*)(r + 0x100), *(float*)(r + 0x104), *(float*)(r + 0x108), *(float*)(r + 0x10C));
 }
 
+// Lab pose-lag test (posetest d mode): extra world yaw on the head, +d (mode 1), -d (mode 2) or alternating each game
+// frame (mode 3). Each eye picture is then compared with the pose the runtime was told for it.
+static std::atomic<float> g_poseTestDeg{0};
+static std::atomic<int> g_poseTestMode{0}, g_poseTestLog{0};
+static std::atomic<int> g_drawnSign{0};
+
+// Lab, Steve 2026-12-05 "the world weaves and flows": camtrace n logs the game camera for n frames (position, axes,
+// logic steps, interpolation); camlock 1 keeps the game camera's rotation fixed (taken when turned on or at recenter),
+// so only its position follows Rayman and the world can no longer turn around you.
+static float g_lockR[3], g_lockU[3], g_lockB[3];
+static std::atomic<int> g_ovCalls{0}; static std::atomic<uint32_t> g_ovFrame{0}; static std::atomic<uint32_t> g_ovTid{0};
 static void OverrideEye(int eye, uint8_t* rec) {
   int v = eye - 1;  // OpenXR view 0 = left = engine eye 1
   if (v < 0 || v > 1 || !g_headValid) return;
+  // One head pose per camera pair, copied under the lock: the frame hook writes the pose on the game thread while the
+  // cameras run on the render thread, so reading the globals directly could tear a pose or mix two frames' poses.
+  static thread_local float hp[2][7], ht[2][4];
+  if (v == 0 || !g_headSeqSeen) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(hp, g_headPose, sizeof hp); memcpy(ht, g_headTan, sizeof ht); g_headSeqSeen = g_headSeq; }
+  if (v == 1) { g_ovCalls++; g_ovFrame = g_gameFrameNo.load(); g_ovTid = GetCurrentThreadId(); }
+  if (g_orderLog > 0) Log("ORDER camera eye %d, game frame %u, thread %u", v, g_gameFrameNo.load(), GetCurrentThreadId());
   const float* m = (const float*)rec;
   float R[3] = {m[0], m[1], m[2]}, U[3] = {m[4], m[5], m[6]}, B[3] = {m[8] * g_backSign, m[9] * g_backSign, m[10] * g_backSign};
   // Centre of the engine's two eyes = the game camera: undo the engine's own sideways eye offset.
   float half = (eye == 1 ? 1.f : -1.f) * (g_eyeDist ? *g_eyeDist : 0.f) * 0.5f;
   float C[3] = {m[12] + R[0] * half, m[13] + R[1] * half, m[14] + R[2] * half};
+  if (v == 0 && g_camTrace > 0) {
+    g_camTrace--;
+    LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
+    uint8_t* fw = g_fwSingleton ? *g_fwSingleton : nullptr;
+    Log("CAMTRACE t %.3f frame %u steps %d interp %.3f | C %.4f %.4f %.4f | R %.5f %.5f %.5f | U %.5f %.5f %.5f | B %.5f %.5f %.5f",
+        tq.QuadPart * 1000.0 / g_qpf.QuadPart, g_gameFrameNo.load(), fw ? *(int*)(fw + 0xC0) : -1, fw ? *(float*)(fw + 0xD8) : -1.f,
+        C[0], C[1], C[2], R[0], R[1], R[2], U[0], U[1], U[2], B[0], B[1], B[2]);
+  }
+  if (g_camLock) {
+    if (g_camLockGrab.exchange(0)) { memcpy(g_lockR, R, sizeof R); memcpy(g_lockU, U, sizeof U); memcpy(g_lockB, B, sizeof B); Log("CAM rotation locked"); }
+    memcpy(R, g_lockR, sizeof R); memcpy(U, g_lockU, sizeof U); memcpy(B, g_lockB, sizeof B);
+  }
   // Head pose relative to the recentred origin, yaw removed.
   float cy = cosf(-g_originYaw), sy = sinf(-g_originYaw);
-  float d[3] = {g_headPose[v][4] - g_origin[0], g_headPose[v][5] - g_origin[1], g_headPose[v][6] - g_origin[2]};
-  float p[3] = {cy * d[0] + sy * d[2], d[1], -sy * d[0] + cy * d[2]};
+  float d[3] = {hp[v][4] - g_origin[0], hp[v][5] - g_origin[1], hp[v][6] - g_origin[2]};
+  float p[3] = {cy * d[0] + sy * d[2] + g_fakeHead[0], d[1] + g_fakeHead[1], -sy * d[0] + cy * d[2] + g_fakeHead[2]};  // fakehead: lab only
   float qy[4] = {0, sinf(-g_originYaw / 2), 0, cosf(-g_originYaw / 2)};
-  const float* q = g_headPose[v];
+  float qtest[4];
+  const float* q = hp[v];
+  if (g_poseTestMode) {
+    int md = g_poseTestMode, pitch = md >= 4;  // 4, 5, 6: as 1, 2, 3 but pitch (about the head's right axis)
+    if (pitch) md -= 3;
+    int sgn = md == 1 ? 1 : md == 2 ? -1 : ((g_gameFrameNo.load() & 1) ? 1 : -1);
+    float h = sgn * g_poseTestDeg * 0.0087266f;  // half angle in radians
+    float qa[4] = {0, sinf(h), 0, cosf(h)};      // world yaw first: qa * q
+    if (pitch) {                                 // q * rotX: pitch in the head's own frame
+      float qx[4] = {sinf(h), 0, 0, cosf(h)};
+      qa[0] = q[3] * qx[0] + q[0] * qx[3] + q[1] * qx[2] - q[2] * qx[1];
+      qa[1] = q[3] * qx[1] - q[0] * qx[2] + q[1] * qx[3] + q[2] * qx[0];
+      qa[2] = q[3] * qx[2] + q[0] * qx[1] - q[1] * qx[0] + q[2] * qx[3];
+      qa[3] = q[3] * qx[3] - q[0] * qx[0] - q[1] * qx[1] - q[2] * qx[2];
+      for (int i = 0; i < 4; i++) qtest[i] = qa[i];
+      q = qtest; qa[0] = qa[1] = qa[2] = 0; qa[3] = 1;  // the product below then leaves it as is
+    }
+    float qq[4] = {q[0], q[1], q[2], q[3]}; q = qq;
+    qtest[0] = qa[3] * q[0] + qa[0] * q[3] + qa[1] * q[2] - qa[2] * q[1];
+    qtest[1] = qa[3] * q[1] - qa[0] * q[2] + qa[1] * q[3] + qa[2] * q[0];
+    qtest[2] = qa[3] * q[2] + qa[0] * q[1] - qa[1] * q[0] + qa[2] * q[3];
+    qtest[3] = qa[3] * q[3] - qa[0] * q[0] - qa[1] * q[1] - qa[2] * q[2];
+    q = qtest;
+    if (v == 1) g_drawnSign = sgn;
+  }
   // q' = qy * q
   float qr[4] = {qy[3] * q[0] + qy[0] * q[3] + qy[1] * q[2] - qy[2] * q[1],
                  qy[3] * q[1] - qy[0] * q[2] + qy[1] * q[3] + qy[2] * q[0],
@@ -464,7 +749,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   float t[4], turn = 0;
   {
     float ipd = 0;
-    for (int i = 4; i < 7; i++) { float dd = g_headPose[1][i] - g_headPose[0][i]; ipd += dd * dd; }
+    for (int i = 4; i < 7; i++) { float dd = hp[1][i] - hp[0][i]; ipd += dd * dd; }
     ipd = sqrtf(ipd);
     float hc = g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f;
     if (g_symX) {
@@ -473,7 +758,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
       float a = atanf(hc), H = 0;
       for (int e = 0; e < 2; e++) {
         float ae = e == 0 ? a : -a;  // left eye turned right
-        H = std::max(H, std::max(atanf(g_headTan[e][0]) + ae, atanf(g_headTan[e][1]) - ae));
+        H = std::max(H, std::max(atanf(ht[e][0]) + ae, atanf(ht[e][1]) - ae));
       }
       t[0] = t[1] = tanf(H);
       turn = v == 0 ? -a : a;  // rotation about up (+ turns left): left eye turns right
@@ -482,11 +767,11 @@ static void OverrideEye(int eye, uint8_t* rec) {
       float T = 0;
       for (int e = 0; e < 2; e++) {
         float ce = e == 0 ? hc : -hc;
-        T = std::max(T, std::max(g_headTan[e][0] + ce, g_headTan[e][1] - ce));
+        T = std::max(T, std::max(ht[e][0] + ce, ht[e][1] - ce));
       }
       t[0] = T - cE; t[1] = T + cE;
     }
-    t[2] = std::max(g_headTan[0][2], g_headTan[1][2]); t[3] = std::max(g_headTan[0][3], g_headTan[1][3]);
+    t[2] = std::max(ht[0][2], ht[1][2]); t[3] = std::max(ht[0][3], ht[1][3]);
   }
   // The eye's orientation with the turn applied in its own frame: qe = q * rotY(turn).
   float qt[4] = {0, sinf(turn / 2), 0, cosf(turn / 2)};
@@ -521,8 +806,11 @@ static void OverrideEye(int eye, uint8_t* rec) {
   g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
   alignas(16) float off[4] = {g_symX ? 0.f : g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
-  float drawn[7] = {qe[0], qe[1], qe[2], qe[3], g_headPose[v][4], g_headPose[v][5], g_headPose[v][6]};
-  XrSetDrawnView(v, drawn, t);
+  float drawn[7] = {qe[0], qe[1], qe[2], qe[3], hp[v][4], hp[v][5], hp[v][6]};
+  if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
+  std::lock_guard<std::mutex> pl(g_pairLock);
+  memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
+  if (v == 1) { g_pairPending.testSign = g_drawnSign; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
 }
 
 
@@ -590,7 +878,20 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 }
 
 // ---------------- VR start ----------------
-static void SubmitEyes(void* l, void* r) { XrSubmit(l, r); }
+void EyeCopyNote(int eye) {
+  if (eye == 1) g_copySeq = g_camSeq.load() - (uint32_t)g_pairLag.load();
+  if (g_orderLog > 0) Log("ORDER eye copy %d recorded, game frame %u, thread %u", eye, g_gameFrameNo.load(), GetCurrentThreadId());
+}
+static void SubmitEyes(void* l, void* r) {
+  if (g_orderLog > 0) { g_orderLog--; Log("ORDER submit, game frame %u, thread %u, pair %u of %u", g_gameFrameNo.load(), GetCurrentThreadId(), g_copySeq.load(), g_camSeq.load()); }
+  if (g_pairMode) {
+    DrawnPair d; { std::lock_guard<std::mutex> pl(g_pairLock); d = g_pairRing[g_copySeq.load() & 15]; }
+    for (int e = 0; e < 2; e++) XrSetDrawnView(e, d.pose[e], d.tan[e]);
+    if (g_poseTestLog > 0) Log("POSETEST pair %u (newest %u) sent with sign %d", g_copySeq.load(), g_camSeq.load(), d.testSign);
+  }
+  if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u | right-eye camera calls since last submit %d, last at game frame %u, thread %u, submit thread %u", (int)g_drawnSign, g_gameFrameNo.load(), g_ovCalls.exchange(0), g_ovFrame.load(), g_ovTid.load(), GetCurrentThreadId()); }
+  if (g_submitOn) XrSubmit(l, r);
+}
 static DWORD WINAPI VrStartThread(void*) {
   for (int i = 0; i < 600 && !CaptureReady(); i++) Sleep(100);
   if (!CaptureReady()) { Log("VR capture not ready after 60 s, flat game continues"); return 0; }
@@ -660,6 +961,35 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uikill") { CaptureUiKill(atoi(arg)); Log("CMD ui kill %d", atoi(arg)); }
   else if (c == "huddist") { g_hudDist = (float)atof(arg); Log("CMD HUD distance %.2f m", (float)g_hudDist); }
   else if (c == "gameset") { LogGameSettings(); }
+  else if (c == "uiskip") { int a1 = 0, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_uiSkipMenu = a1; g_uiSkipHud = b1; Log("CMD skip UI: menus/video %d, HUD %d (0 draw, 1 left, 2 right, 3 both eyes, 4 always)", a1, b1); }
+  else if (c == "latefind") { g_lateFind = arg[0] ? atoi(arg) : 1; }
+  else if (c == "lateskip") { g_lateSkip = atoi(arg); Log("CMD skip UI combine in post %d", (int)g_lateSkip); }
+  else if (c == "uigrab") { std::string p = std::string("C:/VRLab/evidence/RaymanRetoldVR/snaps/") + (a.empty() ? std::string("ui") : a) + ".bmp"; std::wstring w(p.begin(), p.end()); CaptureGrabUi(w.c_str()); Log("CMD grab the UI copy -> %s", p.c_str()); }
+  else if (c == "uislotfind") { unsigned off = 0x375C0; int dep = 2, span = 0x200; sscanf(line.c_str(), "%*s %x %d %x", &off, &dep, &span); g_findSpan = span; g_slotFindDepth = dep; g_slotFindOff = (int)off; }
+  else if (c == "clearlog") { CaptureClearLog(arg[0] ? atoi(arg) : 1); }
+  else if (c == "posetest") { float d = 0; int md = 0, lg = 8; sscanf(line.c_str(), "%*s %f %d %d", &d, &md, &lg); g_poseTestDeg = d; g_poseTestMode = md; g_poseTestLog = lg; Log("CMD pose test %.1f deg mode %d", d, md); }
+  else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
+  else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
+  else if (c == "hudpanel") { int m = atoi(arg); HudSetMode(m); XrSetUiPanel(m ? 1 : 0, 0, 1.0f); }
+  else if (c == "hudclear") { HudClearAlpha((float)atof(arg)); }
+  else if (c == "hudconv") { HudConvertMode(atoi(arg)); }
+  else if (c == "hudseq") { HudSeq(arg[0] ? atoi(arg) : 2); Log("CMD HUD sequence probe %s", arg); }
+  else if (c == "hudprobe") { HudProbe(arg[0] ? atoi(arg) : 8); Log("CMD HUD probe %s", arg); }
+  else if (c == "uipanel") { int on = 1, un = 0; float sc = 1.0f; sscanf(line.c_str(), "%*s %d %d %f", &on, &un, &sc); XrSetUiPanel(on, un, sc); Log("CMD UI panel %d unpremultiplied %d width x%.2f", on, un, sc); }
+  else if (c == "uitarget") { g_uiTarget = atoi(arg); Log("CMD UI separate target probe %d", (int)g_uiTarget); }
+  else if (c == "orderlog") { g_orderLog = atoi(arg); }
+  else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
+  else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
+  else if (c == "camtrace") { g_camTrace = atoi(arg); }
+  else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
+  else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
+  else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
+  else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
+  else if (c == "pace") { XrSetPace(atoi(arg)); }
+  else if (c == "endworker") { XrSetEndOnWorker(atoi(arg)); }
+  else if (c == "uilog") { g_uiLog = atoi(arg) > 0 ? atoi(arg) : 8; Log("CMD log the next %d UI drawer calls", (int)g_uiLog); }
+  else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
+  else if (c == "eyecopy") { CaptureEyes(atoi(arg) != 0, SubmitEyes); }
   else if (c == "fxoff") { EffectsOff(); }
   else if (c == "symx") { g_symX = atoi(arg); Log("CMD equal left and right view halves, eyes turned: %d", (int)g_symX); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
@@ -814,6 +1144,29 @@ static DWORD WINAPI StartThread(void*) {
       Log("HOOK eye setup call %s (-> exe+%X), view data call %s (-> exe+%X)", a ? "in place" : "FAILED", o1 ? (unsigned)((uint8_t*)o1 - g_base) : 0,
           b ? "in place" : "FAILED", o2 ? (unsigned)((uint8_t*)o2 - g_base) : 0);
     } else Log("HOOK eye camera hooks not installed: a signature is missing");
+  }
+  {
+    Sig sMap{"GPSTATE_MAP_GETTER", "48 8B 05 ?? ?? ?? ?? 48 8B 80 A8 00 00 00 C3", 0x3279200};
+    Sig sCur{"GPSTATE_IS_CURRENT", "E8 ?? ?? ?? ?? 48 89 C1 44 8B 05 ?? ?? ?? ?? 48 BA 19 7C 4A 7F B9 79 37 9E 49 0F AF D0 48 89 D0 48 C1 E8 20 31 D0 44 8B 49 0C 46 8D 14 4D FF FF FF FF 31 D2 41 F7 F2 48 8B 01 4B 8D 0C 49 48 8D 0C C8 4E 8D 0C 89 41 8B 14 91 4C 8D 0C 52 46 3B 04 C8 74 10 0F 1F 00 8B 14 91 4C 8D 0C 52 46 3B 04 C8 75 F3 48 63 CA 48 8D 0C 49 48 8B 44 C8 08 8B 40 28 3B 46 08 0F 94 C3", 0x1CFF5F9};
+    Sig sDef{"GPSTATE_IS_DEFAULT", "E8 ?? ?? ?? ?? 8B 40 08 3B 05 ?? ?? ?? ?? 0F 94 C0 48 83 C4 28 C3", 0x43BA409};
+    uint8_t* a = FindOnce(sMap); uint8_t* b = FindOnce(sCur); uint8_t* c = FindOnce(sDef);
+    g_stateOk = a && b && c && RipTarget(a + 3, a + 7) == g_base + 0x8A385B0 && RipTarget(b + 11, b + 15) == g_base + 0x87CA6BC && RipTarget(c + 10, c + 14) == g_base + 0x87CA6F0;
+    Log("STATE gameplay state reader %s", g_stateOk ? "on (globals as in HOOK_MAP section 8)" : "OFF (a signature or global moved)");
+    MH_Initialize();  // CaptureStart calls it again; the second call only says already initialized
+    Sig sUi{"UI_ONDRAWUI_ENTRY_AREA", "48 89 D9 31 D2 E8 ?? ?? ?? ?? 44 8B B7 70 03 00 00 4D 85 F6 74 2C", 0x3FB9216};
+    Sig sSb{"SB_ONDRAWUI_BODY", "8B 84 87 C4 FC 00 00 48 8B 8F B0 FC 00 00 48 69 C0 D0 B6 04 00 48 01 C1 48 81 C1 78 45 03 00 E8 ?? ?? ?? ?? 44 8B 63 10 41 83 FC FF", 0xC76764};
+    Sig sWb{"WEBM_UPDATE_FRAME", "80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32", 0x4130A36};
+    Sig sRu{"UI_RENDERUI_GET_TARGET", "49 8B 4E 08 C6 44 24 20 00 48 8D 54 24 60 4C 8D 84 24 B0 00 00 00 41 B1 01 C5 F8 77 E8 ?? ?? ?? ??", 0x40C1D86};
+    uint8_t* ru = FindOnce(sRu);
+    if (ru && ru - g_base == 0x40C1D86 && RipTarget(ru + 29, ru + 33) == g_base + 0x4072770) { void* f = g_base + 0x40C1C90; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderUI, (void**)&g_origRenderUI); Log("HOOK RenderUI exe+40C1C90: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    Sig sRl{"UI_RENDER_LATE_CALL", "F6 D3 4C 8B 8C 24 70 0A 00 00 4C 8D 84 24 78 0D 00 00 80 E3 01 88 5C 24 28 48 8B 84 24 90 00 00 00 48 89 44 24 20 48 8B 8C 24 88 00 00 00 48 89 FA", 0x3BC399A};
+    uint8_t* rl = FindOnce(sRl);
+    if (rl && rl - g_base == 0x3BC399A && RipTarget(rl + 0x32, rl + 0x36) == g_base + 0x3C21340) { void* f = g_base + 0x3C21340; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderLate, (void**)&g_origRenderLate); Log("HOOK RenderLate exe+3C21340: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    else Log("HOOK RenderLate not hooked (signature or call target moved)");
+    uint8_t* u = FindOnce(sUi); uint8_t* s = FindOnce(sSb); uint8_t* w = FindOnce(sWb);
+    if (u && u - g_base == 0x3FB9216) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (s && s - g_base == 0xC76764) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (w && w - g_base == 0x4130A36) { void* f = g_base + 0x4130990; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookWebm, (void**)&g_origWebm); Log("HOOK video frame upload exe+4130990: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
   }
   CaptureStart();
   SettingsLoad();

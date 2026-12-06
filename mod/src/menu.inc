@@ -11,11 +11,15 @@
 struct Settings {
   float stageDist = 2.5f;    // m: the fixed screen for menus and videos (and the lab stage)
   float stageWidth = 2.3f;   // m: about 50 degrees wide at 2.5 m, so all four edges are in view
-  int screenMode = 2;        // 0 Auto, 1 World, 2 Screen (build 5: Screen until Auto can tell menus from play)
+  int screenMode = 1;        // 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world (default, Steve 2026-12-05: the UI goes on its panel), 2 Screen
   float depth = 1.0f;        // x eye offsets
+  int camLock = 0;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
+  float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int resPct = 100;          // eye resolution, % of the headset's own (OpenXR recommended) pixel count per side; next launch
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
+  int hud3d = 0;             // the game's HUD in the 3D world: 0 on its own panel fixed in the room, 1 hidden, 2 in your view (follows your head)
+  float hudSize = 1.0f;      // HUD panel width, x the screen's width
 };
 static Settings g_set;
 static std::string IniPath() { return g_gameDir + "\\RaymanRetoldVR.ini"; }
@@ -28,26 +32,36 @@ static void SettingsLoad() {
   Settings d;
   g_set.stageDist = IniF("ScreenDistance", d.stageDist);
   g_set.stageWidth = IniF("ScreenWidth", d.stageWidth);
-  g_set.screenMode = std::max(0, std::min(2, (int)IniF("ScreenMode", (float)d.screenMode)));
+  g_set.screenMode = std::max(0, std::min(2, (int)IniF("GamePicture8", (float)d.screenMode)));  // key renamed in build 8 so an old Auto starts as 3D world (Steve 2026-12-05: stay in 3D everywhere)
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
+  g_set.camLock = IniF("CameraTurnLocked", (float)d.camLock) != 0 ? 1 : 0;
+  g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
   g_set.menuDrop = IniF("MenuDrop", d.menuDrop);
+  g_set.hud3d = std::max(0, std::min(2, (int)IniF("HudIn3D", (float)d.hud3d)));
+  g_set.hudSize = IniF("HudSize", d.hudSize);
   Log("SETTINGS stage %.2f m wide at %.2f m, depth %.2f, resolution %d%%, menu %.2f m wide at %.2f m, %.2f m down (%s)",
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("ScreenMode", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("CameraTurnLocked", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
   IniW("Resolution", (float)g_set.resPct);
+  IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
 static void SettingsApply() {
   XrSetScreen(g_set.stageDist, g_set.stageWidth);
   g_panelMode = g_set.screenMode;
+  g_hud3d = g_set.hud3d == 2;
+  HudSetMode(g_set.hud3d == 0);
+  XrSetUiPanel(g_set.hud3d != 2, 0, g_set.hudSize);
   g_depth = g_set.depth;
   g_worldScale = 100.f / g_set.worldSize;
+  if (g_camLock != g_set.camLock) { g_camLock = g_set.camLock; g_camLockGrab = 1; }
+  g_sharpen = g_set.sharpen;
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
 }
 
@@ -165,11 +179,11 @@ static void SnapshotStart() { CreateThread(nullptr, 0, SnapshotThread, nullptr, 
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
-    {"General", {{"Game picture", kValue, rScreenMode}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
-    {"View", {{"World size", kValue, rWorldSize}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}}},
+    {"General", {{"Game picture", kValue, rScreenMode}, {"Game HUD in 3D", kValue, rHud3d}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
+    {"View", {{"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Sharpening", kValue, rSharpen}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"HUD size", kValue, rHudSize}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
@@ -186,7 +200,11 @@ static std::string RowValue(int id) {
     case rStageWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.stageWidth); break;
     case rDepth: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.depth * 100)); break;
     case rWorldSize: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.worldSize)); break;
+    case rCamLock: snprintf(b, sizeof b, "%s", g_set.camLock ? "Locked" : "With the game"); break;
+    case rSharpen: snprintf(b, sizeof b, "%.1f", g_set.sharpen); break;
     case rScreenMode: snprintf(b, sizeof b, "%s", g_set.screenMode == 0 ? "Auto" : g_set.screenMode == 1 ? "3D world" : "Screen"); break;
+    case rHud3d: snprintf(b, sizeof b, "%s", g_set.hud3d == 0 ? "Panel" : g_set.hud3d == 1 ? "Hidden" : "In your view"); break;
+    case rHudSize: snprintf(b, sizeof b, "%d%% of the screen", (int)lroundf(g_set.hudSize * 100)); break;
     case rMenuDist: snprintf(b, sizeof b, "%.2f m", g_set.menuDist); break;
     case rMenuWidth: snprintf(b, sizeof b, "%.2f m wide", g_set.menuWidth); break;
     case rMenuDrop: snprintf(b, sizeof b, g_set.menuDrop >= 0 ? "%.2f m below eyes" : "%.2f m above eyes", fabsf(g_set.menuDrop)); break;
@@ -198,6 +216,8 @@ static std::string RowHelp(int id) {
   int w = 0, h = 0, f = 0, cw = CaptureEyeInfo(&w, &h, &f) ? w : 0, ch = cw ? h : 0;
   switch (id) {
     case rRecenter: return "Makes the way you face now the game camera's direction, and your head's position now its starting point. Your headset's own recenter does the same.";
+    case rCamLock: return "With the game: the world turns when the game camera turns to follow Rayman. Locked: the world never turns around you; the view only slides along with Rayman. Locked is steadier, but Rayman can run further to the side of your view. Recenter takes the new direction.";
+    case rSharpen: return "The game's own sharpening. 0.4 is the game's default; higher looks crisper, too high adds bright edges.";
     case rWorldSize: return "How big the game world looks around you. Smaller makes it a model you look into with strong 3D, bigger makes it closer to life size with less depth. Your head moves the view by the same amount.";
     case rResolution: {
       int nw = 0, nh = 0, rw = 0, rh = 0, mw, mh; ResolutionSize(g_set.resPct, &nw, &nh); XrRecommendedSize(&rw, &rh, &mw, &mh);
@@ -206,14 +226,16 @@ static std::string RowHelp(int id) {
       return b;
     }
     case rSnapshot: return "Saves what each eye sees two seconds after you press A (the menu closes first), so you can show me a problem. The pictures go to the vrlab_snaps folder in the game folder.";
-    case rReset: return "Puts every setting in this menu back to its default: game picture Screen, world size 25%, screen 2.30 m wide at 2.50 m, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rReset: return "Puts every setting in this menu back to its default: game picture 3D world, HUD on its panel in 3D at 100%, world size 25%, screen 2.30 m wide at 2.50 m, resolution 100%, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the screen is from you. The screen shows the game's picture flat, fixed in the room, when Game picture is Screen.";
     case rStageWidth: return "How wide the screen is. At the default you can see all four edges; bigger fills more of your view.";
-    case rScreenMode: return "3D world: you stand in the game's world in 3D. Screen: the game's picture on a flat screen fixed in front of you, so its menus, videos and settings are easy to use. Recenter moves the screen in front of you. Use Screen to change the game's own settings, then switch back.";
+    case rScreenMode: return "3D world: always the 3D world; the game's HUD, menus, pause screen, loading screens and videos show on a flat panel fixed in front of you. Auto: the whole picture switches to a flat screen in menus, loading and videos. Screen: always the flat screen. Recenter moves the panel and screen in front of you.";
     case rDepth:
       snprintf(b, sizeof b, "How strong the 3D is. 0%% is flat, 100%% is natural for the stage size. Lower it if far scenery is hard to focus on. Now %d%%.", (int)lroundf(g_set.depth * 100));
       return b;
+    case rHud3d: return "Where the game's HUD goes while you play in the 3D world. Panel: on its own flat panel fixed in the room, where the screen is (Recenter moves it in front of you). Hidden: no HUD while you play; menus, pause and videos still show on the panel. In your view: everything the game draws flat is drawn in each eye, so it follows your head.";
+    case rHudSize: return "How wide the HUD panel is, compared with the screen (View tab). The HUD sits at the panel's corners, so bigger spreads it wider.";
     case rMenuDist: return "How far this menu opens from you. It stays where it opened until you close it.";
     case rMenuWidth: return "How wide this menu is.";
     case rMenuDrop: return "How far below your eye height this menu opens.";
@@ -344,7 +366,11 @@ static bool MenuChange(int dir, bool select) {
       case rStageWidth: step(g_set.stageWidth, 0.05f, 0.6f, 4.0f); break;
       case rDepth: step(g_set.depth, 0.1f, 0.0f, 3.0f); break;
       case rWorldSize: step(g_set.worldSize, 5.0f, 5.0f, 100.0f); break;
-      case rScreenMode: g_set.screenMode = g_set.screenMode == 1 ? 2 : 1; break;
+      case rCamLock: g_set.camLock = !g_set.camLock; break;
+      case rSharpen: step(g_set.sharpen, 0.1f, 0.0f, 1.5f); break;
+      case rScreenMode: g_set.screenMode = (g_set.screenMode + 1) % 3; break;
+      case rHud3d: g_set.hud3d = (g_set.hud3d + (dir > 0 ? 1 : 2)) % 3; break;
+      case rHudSize: step(g_set.hudSize, 0.05f, 0.4f, 2.0f); break;
       case rMenuDist: step(g_set.menuDist, 0.05f, 0.4f, 3.0f); break;
       case rMenuWidth: step(g_set.menuWidth, 0.05f, 0.5f, 2.5f); break;
       case rMenuDrop: step(g_set.menuDrop, 0.05f, -0.5f, 0.8f); break;

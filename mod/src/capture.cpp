@@ -1,3 +1,5 @@
+#include <intrin.h>
+#include <algorithm>
 // Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
 // Adapted from RiftApartVR's capture.cpp (same author, MIT).
 //
@@ -17,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include "capture.h"
+#include "hud.h"
 
 extern void Log(const char* fmt, ...);
 
@@ -61,6 +64,49 @@ static std::atomic<int> g_eyeW{0}, g_eyeH{0}, g_eyeFmt{0};
 static void (*g_eyeCallback)(void*, void*);
 static std::atomic<uint64_t> g_eyePairs{0}, g_eyeMissing{0};
 
+// ---- game UI on its own panel: the engine's separate UI target, copied into our texture once both eyes are done ----
+static std::atomic<ID3D12Resource*> g_uiRes{nullptr};
+static std::atomic<int> g_uiState{(int)D3D12_RESOURCE_STATE_RENDER_TARGET};
+static ID3D12Resource* g_uiTex;
+static std::atomic<bool> g_uiFresh{false};
+static std::atomic<void*> g_resVtbl[2];      // vtables of D3D12 resources seen (ours, the game's eye) for the finder
+static std::atomic<int> g_uiGrabReq{0};
+static std::wstring g_uiGrabPath;
+static void GrabRecord(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESOURCE_STATES state, const std::wstring& path);
+static void UiCopy(ID3D12GraphicsCommandList* list) {
+  ID3D12Resource* src = g_uiRes.load();
+  if (!src) return;
+  D3D12_RESOURCE_DESC d = src->GetDesc();
+  if (g_uiTex) { D3D12_RESOURCE_DESC o = g_uiTex->GetDesc(); if (o.Width != d.Width || o.Height != d.Height || o.Format != d.Format) { g_uiTex->Release(); g_uiTex = nullptr; } }
+  if (!g_uiTex) {
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC nd = d; nd.Flags = D3D12_RESOURCE_FLAG_NONE; nd.MipLevels = 1; nd.Alignment = 0; nd.DepthOrArraySize = 1;
+    if (FAILED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &nd, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, IID_PPV_ARGS(&g_uiTex)))) { Log("UI could not make the UI texture"); g_uiRes = nullptr; return; }
+    Log("UI own UI texture %llux%u format %d (game state %d)", d.Width, d.Height, (int)d.Format, (int)g_uiState);
+  }
+  D3D12_RESOURCE_BARRIER b[2] = {};
+  for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = 0; }
+  b[0].Transition.pResource = src; b[0].Transition.StateBefore = (D3D12_RESOURCE_STATES)g_uiState.load(); b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  b[1].Transition.pResource = g_uiTex; b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+  int nb = b[0].Transition.StateBefore == D3D12_RESOURCE_STATE_COPY_SOURCE ? 1 : 0;
+  list->ResourceBarrier(2 - nb, b + nb);
+  D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+  to.pResource = g_uiTex; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  from.pResource = src; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  g_origCopyRegion(list, &to, 0, 0, 0, &from, nullptr);
+  for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+  list->ResourceBarrier(2 - nb, b + nb);
+  g_uiFresh = true;
+  if (g_uiGrabReq.exchange(0)) GrabRecord(list, g_uiTex, D3D12_RESOURCE_STATE_COPY_SOURCE, g_uiGrabPath);
+}
+void CaptureGrabUi(const wchar_t* path) { g_uiGrabPath = path; g_uiGrabReq = 1; }
+void CaptureSetUi(void* res, int state) { g_uiRes = (ID3D12Resource*)res; g_uiState = state; Log("UI panel source %p, state %d", res, state); }
+void* CaptureUiTex(int* w, int* h, int* fmt) {
+  if (void* t = HudLastTex(w, h, fmt)) return t;  // the game's HUD (hud.cpp): panel size, read straight from the HUD texture
+  if (!g_uiRes.load() || !g_uiTex || !HudFresh()) return nullptr;
+  D3D12_RESOURCE_DESC d = g_uiTex->GetDesc(); *w = (int)d.Width; *h = (int)d.Height; *fmt = (int)d.Format; return g_uiTex;
+}
+
 static bool EnsureEyeTex(const D3D12_RESOURCE_DESC& like) {
   if (g_eyeTex[0] && g_eyeW.load() == (int)like.Width && g_eyeH.load() == (int)like.Height) return true;
   if (g_eyeTex[0]) return false;  // size change mid-run: not handled in groundwork
@@ -78,6 +124,7 @@ static bool EnsureEyeTex(const D3D12_RESOURCE_DESC& like) {
 static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, const D3D12_RESOURCE_DESC& d) {
   int e = g_eyeThisFrame++;
   if (e > 1 || !EnsureEyeTex(d)) return;
+  g_resVtbl[0] = *(void**)g_eyeTex[0]; g_resVtbl[1] = *(void**)gameEye;
   D3D12_RESOURCE_BARRIER b[2] = {};
   for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
   b[0].Transition.pResource = gameEye; b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -86,6 +133,8 @@ static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, co
   g_origCopyResource(list, g_eyeTex[e], gameEye);
   for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
   list->ResourceBarrier(2, b);
+  if (e == 1) UiCopy(list);  // both eyes' UI passes are done by the right eye's copy
+  EyeCopyNote(e);
 }
 
 static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {
@@ -94,6 +143,27 @@ static void DescLine(const char* what, ID3D12Resource* r, char* out, size_t n) {
   snprintf(out, n, "%s %p %llux%u fmt %d dim %d mips %u arr %u flags %x", what, r, d.Width, d.Height, d.Format, d.Dimension, d.MipLevels, d.DepthOrArraySize, d.Flags);
 }
 
+static void GrabRecord(ID3D12GraphicsCommandList* list, ID3D12Resource* res, D3D12_RESOURCE_STATES state, const std::wstring& path) {
+  D3D12_RESOURCE_DESC d = res->GetDesc();
+  Grab g; UINT64 total = 0; g.format = d.Format;
+  g_device->GetCopyableFootprints(&d, 0, 1, 0, &g.print, nullptr, nullptr, &total);
+  D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+  D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1;
+  bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  if (FAILED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g.buf)))) { Log("GRAB no buffer"); return; }
+  D3D12_RESOURCE_BARRIER bar{}; bar.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; bar.Transition.pResource = res;
+  bar.Transition.Subresource = 0; bar.Transition.StateBefore = state; bar.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, &bar);
+  D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+  to.pResource = g.buf; to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = g.print;
+  from.pResource = res; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex = 0;
+  g_origCopyRegion(list, &to, 0, 0, 0, &from, nullptr);
+  std::swap(bar.Transition.StateBefore, bar.Transition.StateAfter);
+  if (state != D3D12_RESOURCE_STATE_COPY_SOURCE) list->ResourceBarrier(1, &bar);
+  g.path = path; g.at = g_presents.load();
+  Log("GRAB %llux%u fmt %d recorded", d.Width, d.Height, (int)d.Format);
+  std::lock_guard<std::mutex> l(g_grabLock); g_grabs.push_back(g);
+}
 static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D12Resource* dst, const char* kind) {
   if (!dst) return;
   D3D12_RESOURCE_DESC d = dst->GetDesc();
@@ -105,7 +175,7 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
   }
   if (g_eyesOn.load() && strcmp(kind, "resource") == 0 && src) {
     D3D12_RESOURCE_DESC sd = src->GetDesc();
-    if (sd.Width == d.Width && sd.Height == d.Height) EyeCopy(list, dst, d);
+    if (sd.Width == d.Width && sd.Height == d.Height) { int e = g_eyeThisFrame.load(); EyeCopy(list, dst, d); HudNoteEye(src, e); }
   }
   bool eyeGrab = false;
   std::wstring eyePath;
@@ -226,6 +296,90 @@ static void RtFrameEnd() {
   g_rtFrames--;
 }
 void CaptureRtLog(int frames) { g_rtFrames = frames; }
+// ---- clear probe: which render targets are cleared each frame, to what colour (the UI layer clears to transparent) ----
+using ClearRtvFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE, const FLOAT*, UINT, const D3D12_RECT*);
+static ClearRtvFn g_origClearRtv;
+// Viewport probe (lab, env RRVR_VP_PROBE): logs each new viewport size with the game code that set it (rva of the caller),
+// to find where the game letterboxes a non-16:9 eye picture. Command vplog n arms it for n new entries.
+using SetVpFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_VIEWPORT*);
+static SetVpFn g_origSetVp;
+std::atomic<int> g_vpLog{0};
+static void STDMETHODCALLTYPE HookSetVp(ID3D12GraphicsCommandList* cl, UINT n, const D3D12_VIEWPORT* vp) {
+  if (g_vpLog > 0 && n && vp) {
+    static std::mutex mu; static std::vector<uint64_t> seen;
+    uintptr_t ra = (uintptr_t)_ReturnAddress(); HMODULE mod = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)ra, &mod);
+    uint64_t key = ((uint64_t)(int)vp[0].Width << 40) ^ ((uint64_t)(int)vp[0].Height << 20) ^ ((uint64_t)(int)vp[0].TopLeftY << 8) ^ (ra - (uintptr_t)mod);
+    std::lock_guard<std::mutex> l(mu);
+    if (std::find(seen.begin(), seen.end(), key) == seen.end() && seen.size() < 4000) {
+      seen.push_back(key); g_vpLog--;
+      Log("VP %u viewports, first %.0f,%.0f %.0fx%.0f depth %.2f..%.2f, caller %s+%llX", n, vp[0].TopLeftX, vp[0].TopLeftY, vp[0].Width, vp[0].Height, vp[0].MinDepth, vp[0].MaxDepth,
+          mod == GetModuleHandleW(nullptr) ? "exe" : "other", (unsigned long long)(ra - (uintptr_t)mod));
+    }
+  }
+  g_origSetVp(cl, n, vp);
+}
+static std::atomic<int> g_clearFrames{0};
+static void ClearNote(ID3D12Resource* r, const float* col, const char* how) {
+  if (!r) { Log("CLEAR %s unknown view, colour %.2f %.2f %.2f %.2f", how, col[0], col[1], col[2], col[3]); return; }
+  D3D12_RESOURCE_DESC d = r->GetDesc();
+  if (d.Width < 256) return;
+  Log("CLEAR %s %p %llux%u format %d flags %x colour %.2f %.2f %.2f %.2f", how, r, d.Width, d.Height, (int)d.Format, (int)d.Flags, col[0], col[1], col[2], col[3]);
+}
+static void STDMETHODCALLTYPE HookClearRtv(ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_HANDLE h, const FLOAT* col, UINT n, const D3D12_RECT* rc) {
+  g_origClearRtv(cl, h, col, n, rc);
+  if (g_clearFrames.load() <= 0 || !col) return;
+  ID3D12Resource* r = nullptr;
+  { std::lock_guard<std::mutex> l(g_rtvLock); auto it = g_rtvMap.find(h.ptr); if (it != g_rtvMap.end()) r = it->second; }
+  ClearNote(r, col, "rtv");
+}
+static void STDMETHODCALLTYPE HookBeginRp2(ID3D12GraphicsCommandList4* cl4, UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* rt, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* ds, D3D12_RENDER_PASS_FLAGS f) {
+  g_origBeginRp(cl4, n, rt, ds, f);
+  if (g_clearFrames.load() <= 0 || !rt) return;
+  for (UINT i = 0; i < n; i++) {
+    ID3D12Resource* r = nullptr;
+    { std::lock_guard<std::mutex> l(g_rtvLock); auto it = g_rtvMap.find(rt[i].cpuDescriptor.ptr); if (it != g_rtvMap.end()) r = it->second; }
+    if (rt[i].BeginningAccess.Type == D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_CLEAR) ClearNote(r, rt[i].BeginningAccess.Clear.ClearValue.Color, "pass");
+  }
+}
+void CaptureClearLog(int frames) { g_clearFrames = frames; }
+#include <unordered_set>
+// Walks memory from root up to depth levels (0x200 bytes per object) and logs every pointer that is a render target.
+int g_findSpan = 0x200;
+void CaptureFindRt(void* root, int depth) {
+  std::unordered_set<void*> rts;
+  { std::lock_guard<std::mutex> l(g_rtvLock); for (auto& kv : g_rtvMap) rts.insert(kv.second); }
+  Log("UIFIND from %p, %zu render targets known", root, rts.size());
+  struct Node { uint8_t* p; int d; std::string path; };
+  std::vector<Node> q{{(uint8_t*)root, 0, ""}};
+  std::unordered_set<void*> seen;
+  int hits = 0;
+  for (size_t i = 0; i < q.size() && q.size() < 20000; i++) {
+    Node n = q[i];
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(n.p, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || n.p + g_findSpan > (uint8_t*)mbi.BaseAddress + mbi.RegionSize) continue;
+    for (int o = 0; o < g_findSpan; o += 8) {
+      void* v = *(void**)(n.p + o);
+      if (!v || (uintptr_t)v < 0x10000 || ((uintptr_t)v & 7)) continue;
+      char step[24]; snprintf(step, sizeof step, "%s+%X", n.path.empty() ? "" : "->", o);
+      bool isRes = rts.count(v) > 0;
+      if (!isRes) {
+        MEMORY_BASIC_INFORMATION m2{};
+        if (VirtualQuery(v, &m2, sizeof m2) && m2.State == MEM_COMMIT && !(m2.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && (uint8_t*)v + 8 <= (uint8_t*)m2.BaseAddress + m2.RegionSize) {
+          void* vt = *(void**)v;
+          isRes = vt && (vt == g_resVtbl[0].load() || vt == g_resVtbl[1].load());
+        }
+      }
+      if (isRes) {
+        D3D12_RESOURCE_DESC dd = ((ID3D12Resource*)v)->GetDesc();
+        if (hits++ < 40) Log("UIFIND render target %p at %s%s: %llux%u format %d flags %x", v, n.path.c_str(), step, dd.Width, dd.Height, (int)dd.Format, (int)dd.Flags);
+        continue;
+      }
+      if (n.d < depth && !seen.count(v)) { seen.insert(v); q.push_back({(uint8_t*)v, n.d + 1, n.path + step}); }
+    }
+  }
+  Log("UIFIND done, %d hits, %zu objects read", hits, q.size());
+}
 static void STDMETHODCALLTYPE HookExecute(ID3D12CommandQueue* q, UINT n, ID3D12CommandList* const* lists) {
   if (!g_queue.load() && q->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
     g_queue = q;
@@ -256,6 +410,7 @@ static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, 
   // 8-bit RGBA or BGRA only; 10-bit formats are unpacked to 8 bits.
   const bool bgra = format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
   const bool r10 = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+  const bool alphaOnly = path.find(L"alpha") != std::wstring::npos;  // lab: a file name with "alpha" gets the alpha channel as grey
   const uint32_t row = w * 3 + (4 - (w * 3) % 4) % 4;
   BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
   fh.bfType = 0x4d42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + row * h;
@@ -271,6 +426,7 @@ static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, 
         r = (uint8_t)((v & 0x3FF) >> 2); g = (uint8_t)(((v >> 10) & 0x3FF) >> 2); b = (uint8_t)(((v >> 20) & 0x3FF) >> 2);
       } else if (bgra) { b = s[x * 4]; g = s[x * 4 + 1]; r = s[x * 4 + 2]; }
       else { r = s[x * 4]; g = s[x * 4 + 1]; b = s[x * 4 + 2]; }
+      if (alphaOnly && !r10) r = g = b = s[x * 4 + 3];
       line[x * 3] = b; line[x * 3 + 1] = g; line[x * 3 + 2] = r;
     }
     fwrite(line.data(), row, 1, f);
@@ -339,6 +495,7 @@ static void OnPresent(IDXGISwapChain* chain) {
   if (g_eyeArmed.load() > 0) { Log("EYES frame ended with %d eye copies not seen", g_eyeArmed.load()); g_eyeArmed = 0; }
   if (g_eyeReq.exchange(0)) { g_eyeSeen = 0; g_eyeArmed = 2; Log("EYES armed at present %llu", g_presents.load()); }
   RtFrameEnd();
+  if (g_clearFrames.load() > 0) { Log("CLEAR frame end"); g_clearFrames--; }
   if (g_traceFrames.load() > 0) { Log("COPY frame end, %d big copies, present %llu", idx, g_presents.load()); g_traceFrames--; }
   {
     std::lock_guard<std::mutex> l(g_grabLock);
@@ -426,6 +583,7 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(lv[16], reinterpret_cast<void*>(&HookCopyRegion), reinterpret_cast<void**>(&g_origCopyRegion));
       MH_CreateHook(lv[17], reinterpret_cast<void*>(&HookCopyResource), reinterpret_cast<void**>(&g_origCopyResource));
       Log("D3D copy hooks %s %s", MH_StatusToString(MH_EnableHook(lv[16])), MH_StatusToString(MH_EnableHook(lv[17])));
+      HudInstallHooks(dev, cl);  // HUD on its own panel (hud.cpp): OMSetRenderTargets, Draw, CreateRenderTargetView
       // Render target probe hooks (rtlog) are off: two runs with them ended in a GPU reset and a silent exit (2026-12-04).
       if (false) {
       MH_CreateHook(lv[46], reinterpret_cast<void*>(&HookOMSet), reinterpret_cast<void**>(&g_origOMSet));
@@ -437,6 +595,17 @@ static DWORD WINAPI SetupThread(void*) {
       MH_CreateHook(dv[20], reinterpret_cast<void*>(&HookCreateRtv), reinterpret_cast<void**>(&g_origCreateRtv));
       Log("D3D probe hooks OMSetRenderTargets %s Draw %s DrawIndexed %s CreateRenderTargetView %s", MH_StatusToString(MH_EnableHook(lv[46])),
           MH_StatusToString(MH_EnableHook(lv[12])), MH_StatusToString(MH_EnableHook(lv[13])), MH_StatusToString(MH_EnableHook(dv[20])));
+      }
+      if (GetEnvironmentVariableA("RRVR_VP_PROBE", nullptr, 0) || GetFileAttributesA("rrvr_vp_probe.txt") != INVALID_FILE_ATTRIBUTES) { MH_CreateHook(lv[21], reinterpret_cast<void*>(&HookSetVp), reinterpret_cast<void**>(&g_origSetVp)); Log("D3D viewport probe %s", MH_StatusToString(MH_EnableHook(lv[21]))); }
+      // Clear probe (clearlog): lab builds only, set RRVR_CLEAR_PROBE. Found the per-eye render targets on 2026-12-05; the UI has no own cleared target.
+      if (GetEnvironmentVariableA("RRVR_CLEAR_PROBE", nullptr, 0)) {
+        void** dv = *reinterpret_cast<void***>(dev);
+        MH_CreateHook(dv[20], reinterpret_cast<void*>(&HookCreateRtv), reinterpret_cast<void**>(&g_origCreateRtv));
+        MH_CreateHook(lv[48], reinterpret_cast<void*>(&HookClearRtv), reinterpret_cast<void**>(&g_origClearRtv));
+        MH_STATUS rp = MH_UNKNOWN;
+        ID3D12GraphicsCommandList4* cl4 = nullptr;
+        if (SUCCEEDED(cl->QueryInterface(IID_PPV_ARGS(&cl4)))) { void** l4 = *reinterpret_cast<void***>(cl4); MH_CreateHook(l4[68], reinterpret_cast<void*>(&HookBeginRp2), reinterpret_cast<void**>(&g_origBeginRp)); rp = MH_EnableHook(l4[68]); cl4->Release(); }
+        Log("D3D clear probe hooks CreateRenderTargetView %s ClearRenderTargetView %s BeginRenderPass %s", MH_StatusToString(MH_EnableHook(dv[20])), MH_StatusToString(MH_EnableHook(lv[48])), MH_StatusToString(rp));
       }
       cl->Release(); al->Release();
     } else Log("D3D no command list for copy hooks");
@@ -484,4 +653,5 @@ void CaptureEyes(bool on, void (*callback)(void*, void*)) { g_eyeCallback = call
 bool CaptureEyeInfo(int* w, int* h, int* fmt) { *w = g_eyeW; *h = g_eyeH; *fmt = g_eyeFmt; return g_eyeW.load() > 0; }
 void CaptureEyeStats(unsigned long long* pairs, unsigned long long* missing) { *pairs = g_eyePairs; *missing = g_eyeMissing; }
 void* CaptureGameDevice() { return g_device; }
+unsigned long long CapturePresentCount() { return g_presents.load(); }
 void* CaptureGameQueue() { return g_queue.load(); }

@@ -1,5 +1,7 @@
 // Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
 #pragma once
+void HudNoteEye(void* res, int eye);
+void EyeCopyNote(int eye);  // main.cpp: an eye copy was just recorded (pose pairing)  // hud.cpp: the source of each per-eye copy is that eye's output target
 // Hooks the system D3D12 queue and DXGI Present (not game code) once the game's device is up.
 void CaptureStart();
 bool CaptureReady();
@@ -17,6 +19,7 @@ void CaptureEyes(bool on, void (*callback)(void*, void*));
 bool CaptureEyeInfo(int* w, int* h, int* fmt);
 void CaptureEyeStats(unsigned long long* pairs, unsigned long long* missing);
 void* CaptureGameDevice();
+unsigned long long CapturePresentCount();
 void* CaptureGameQueue();
 
 // VR: present with sync interval 0 so the monitor's refresh never paces the game; the game's sync interval and flags as asked.
@@ -30,3 +33,11 @@ bool CaptureResizeNow();
 // Probe: log every command list's render targets and draws for this many frames.
 void CaptureRtLog(int frames);
 void CaptureUiKill(int v);
+// Game UI panel: the resource the engine draws its separate UI into (state it rests in after the UI pass),
+// copied into our own texture after the right eye's copy each frame. CaptureUiTex gives that copy (COPY_SOURCE).
+void CaptureSetUi(void* res, int state);
+void* CaptureUiTex(int* w, int* h, int* fmt);
+// Probe: logs every pointer reachable from root (depth levels) that is a render target the game made a view for.
+void CaptureFindRt(void* root, int depth);
+void CaptureGrabUi(const wchar_t* path);  // BMP of our copy of the UI picture, next frame
+void CaptureClearLog(int frames);  // probe: log render targets cleared (size, format, colour) for n frames

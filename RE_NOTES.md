@@ -207,3 +207,106 @@ Steve dropped the diorama after build 1 (wants the full world, as in the Little 
 **VR-unfriendly effects** written off at VR start (FX log line): motion blur byte 0x8CA69C0, chromatic aberration byte 0x8455FC8, bloom dword 0x8455F90, ambient occlusion byte 0x848AFF9. SSR: global not resolved. Film grain: not an engine setting. Whether writing the globals takes effect without the callbacks: not verified.
 
 **RigA build 4 run** (16:56, Pimax, SteamVR 2.19.6, rec 4056x3528, eyes 5040x2835): about 39 fps, fpsVR GPU 35.3 ms and CPU 27.1 ms average; at the snapshot the frame rate was 24. GAMESET on RigA: upscaler quality 5 (RigB 2), motion blur 1, chromatic aberration 1, bloom 3, vignette 1, vsync 1. Log `evidence\RaymanRetoldVR\2026-12-04\riga_20261204_165604_RaymanRetoldVR.log`, fpsVR `History_1796402931`.
+
+## Build 6 findings (2026-12-05, buildid 26720422, RigB, SteamVR null headset)
+
+**The mod's own cost** (MODCOST lines, 2 s windows; PresentMon has no permission on RigB, so the game frame time from the TICK line is the measure). Log `evidence\RaymanRetoldVR\2026-12-05` session 01:34 to 01:35, first level of the prologue, picture forced to 3D world (`picture 1`).
+
+| Test | Rate | Game frame | xrEndFrame | Mod time on the game thread |
+|---|---|---|---|---|
+| Uncapped (144 Hz null headset), end frame on the Present thread | 76 fps | 13.16 ms | 6.75 ms (blocks the game) | 6.9 ms |
+| Uncapped, end frame on the XR worker (`endworker 1`) | 76 fps | 13.21 ms | 7.04 ms (on the worker) | 0.16 ms |
+| Uncapped, eyes not copied to the headset (`eyecopy 0`) | 80 fps | 12.50 ms | none | 0.09 ms |
+| 72 Hz (`fakehz 72`), either thread | 72.00 fps, speed 1.0000 | 13.89 ms | 0.42 to 0.49 ms | 0.08 ms |
+
+- xrEndFrame's 6 to 7 ms is SteamVR waiting for the GPU when the GPU is already full. It overlaps the game's own GPU wait: moving it to the worker thread did not change the game frame (title: 11.57 vs 11.60 ms; play: 13.16 vs 13.21 ms). At 72 Hz with headroom it is 0.45 ms. Kept on the worker anyway (default `endworker 1`), it can only help on a CPU-bound PC.
+- The eye copy to the headset costs about 0.7 ms of GPU in play (12.50 vs 13.21 ms) and 1.0 ms on the title. CPU side: acquire 0.03, copy record 0.02, release 0.01 ms.
+- UpdateAuto (gameplay state read) was 0.29 ms per frame on the title: now read every 6th frame, 0.04 ms.
+- Conclusion for Steve's "rough performance": the mod is not the cost. RigA build 5 ran upscaler quality 5 (RigB runs 2, Balanced) at 5040x2835 per eye: the GPU (fpsVR 16.2 ms average) is over the 13.9 ms budget of 72 Hz. Recommend Upscaler quality Balanced (or Performance) first.
+
+**Gameplay states live** (STATE lines): title start-up Loading, title MainMenu (12), Start: Default (0), Loading (1), LoadingSequence (19) for the intro video and the slap prompt, then Default (0) in play, PauseMenu (16) on Start, back to Default. All as HOOK_MAP section 8.
+
+**WebM in play**: Auto stayed on Screen in play because a WebM UI widget uploads frames all the time in Default (the animated Rayman portrait in the HUD is the likely one, not verified). Fix: a playing video counts only outside Default. Diagnostic line `VIDEO WebM frame uploads N, uploader changes M (2 s)` added; not yet seen live.
+
+**UI target probe** (`uitarget 1`, writing slot+0x3466E = 1 from the menu drawer): the slot's eye field reads 1 then 2 per pair (confirms the call-parity eye rule), but the title text stayed in both eyes (`snaps\ut_cmp.png`): the target is chosen before the drawers run, so the write is too late there. Needs the write before Gfx_ViewHelper::RenderUI (0x40C1C90) picks the target, or a hook at the target select 0x4072770. Not pursued for build 6.
+
+**HUD in the 3D world, build 6**: both UI drawers are skipped while the picture is 3D world and the state is a play state (screen 0 in the table), unless the menu row "Game HUD in 3D" is Shown. Menus, pause, loading and videos go to the fixed screen by Auto. Not verified live yet (Steam stopped launching the game at 01:37, see below).
+
+**Launch notes**: the first launch after `steamvr_off` exited right after the EXE line twice (01:13, 01:21): the Ubisoft Connect start race that `tools\launch.py` already retries. Use launch.py. At 01:37 Steam stopped at "LaunchApp waiting for user response to ShowInterstitials" with no window shown, and the Steam window does not open (steam://open/main does nothing). Not restarted by the lab.
+
+### Build 6, UI probes and test (2026-12-05 09:25 to 09:46, buildid 26720422)
+
+- The game draws its UI in `Gfx_ViewHelper::RenderUIEarly` (0x40C1620), not RenderUI: byte 0x845C63E reads 1, so the +0x160 drawers run there with `*(0x8CAA180)+0x2AD0` as their context. RenderUI (hooked at 0x40C1C90) never draws the UI, so the slot+0x3466E flag does nothing. Writing 0x845C63E = 0 (force the late path) made the game exit at once: do not.
+- Clear probe (ClearRenderTargetView + CreateRenderTargetView hooks, now only with env RRVR_CLEAR_PROBE): per eye the game clears 3068x1726 targets (formats 42, 28, 62, 61) to 0,0,0,0 and 2608x1467 f49, 5216x2934 f28 (the eye output), 3068x1726 f10 to 0,0,0,1. The 3068x1726 RGBA8 one copied out is a G-buffer (normals), not UI (`snaps\u1.png`). No output-sized target cleared to transparent: no separate UI picture found. The UI looks drawn straight onto the eye output.
+- Copying a UAV / simultaneous-access target (5216x2934 f28, flags 0x24) with a RENDER_TARGET barrier crashed the game.
+- Per-eye pass data at slot + eye*0x7570 + 0x375C0 (OnDrawUI's "UI Normal" pass) holds floats (view data), not targets.
+- Build 6 tested in play on RigB: Auto goes 3D at state Default (09:44:01), no HUD in either eye (`snaps\play1.png`), PauseMenu goes to the fixed screen with the whole menu (`snaps\pause1.png`), back to 3D on resume. 72.00 fps, speed 1.0000, game frame 13.89 ms at fakehz 72.
+- RigA this morning (07:26) ran build 5, buildid 26720422 (same as RigB), upscaler quality 1, 72 Hz; 44 TICK windows from 48.9 to 72.0 fps, median 67.8.
+- Build 6 handed to RigA 09:46, deployed. version.dll sha256 7eb6ed53f701a98a.
+
+## HUD on its own panel, 2026-12-05 12:00 to 12:40 (buildid 26720422, RigB, SteamVR null headset, fakehz 72)
+
+Found where the UI really goes (hud.cpp probes `hudprobe`, `hudseq`; logs in the game folder's RaymanRetoldVR.log of those runs):
+- The two UI drawers (menus OnDrawUI, HUD SB::OnDrawUI) only queue work: no D3D draws or binds happen inside them.
+- The game draws nearly everything with ExecuteIndirect: DrawInstanced / DrawIndexedInstanced counts stay 0.
+- Per eye, on the render thread, in this order: bind 3068x1726 f63, menus drawer, **bind that eye's own UI target (5216x2934 RGBA8 f28, one per frame in flight)**, HUD drawer, post chain (1141x642 f10 bloom, 2282x1284, 4564x2567 f26, 3068x1726 f10), then a bind of the eye output (5216x2934 f28, the same targets for both eyes) where the UI target is joined onto the picture, then the per-eye copy (SaveStereoTex). The UI target is never cleared with ClearRenderTargetView, which is why the clear probe missed it.
+- The per-eye copies' source is the same output target for both eyes (both eyes render into it in turn).
+
+HUD panel (build 7 dev, `hudpanel 1`, menu row Game HUD in 3D = Panel, the default): in a play state with the 3D world shown, the right eye's drawers are skipped, the left eye's drawers run, and the first eye-size RGBA8 bind after the left eye's menus drawer (the left UI target) is swapped for our own texture (OMSetRenderTargets on the system d3d12 vtable, cleared to 0 once per frame on the game's list). Result on RigB in play (12:28, `snaps\hud1.bmp`, `snaps\hudeyes_0.bmp`, `_1.bmp`): our texture holds the HUD alone (Rayman portrait, lum count) on black, both eye pictures have no HUD. 72.00 fps, speed 1.0000, game frame 13.89 ms, frame hook 0.085 ms. capture.cpp copies the texture after the right eye's copy; xr.cpp shows it as a quad at the screen's pose (premultiplied alpha). Not visible on RigB (its Headset Window shows no quads): headset check needed.
+- 12:48 to 13:12, more findings: SteamVR refused an RGBA8 UNORM quad swapchain (-26, format unsupported), so the old `uipanel` path never showed anything; the panel now uses the sRGB format (29), the bytes pass through as for the eyes. The UI target's alpha is see-through, not coverage: our texture cleared to alpha 0 stayed 0 everywhere; cleared to 1 (as the game's), it reads 255 in clear areas and down to 135 under the HUD (`snaps\hudalpha2.bmp`). The game joins it as picture * a + UI. The panel pass (hud.cpp HudConvert, on the XR thread's own list) writes alpha = 1 - a, colour as is (sRGB-decoded for the sRGB view), at half size (2608x1467, 2x2 average), straight from the HUD texture drawn last (two HUD textures, one per frame in turn, no extra copy).
+- Cost on RigB (fakehz 72, null headset composited at 144 Hz), 2 s TICK windows in play: HUD panel off 72.00 fps; HUD drawn into our texture but no panel layer (`uipanel 0`) 72.00 fps (the redirect itself is free); panel layer on 69.7 to 71.8 fps, xrEndFrame 7.8 ms per submit against 0.45 ms without it. The cost is the quad layer in SteamVR's compositor on an already full GPU, not the game side. Not measured on a real headset.
+
+## Build 8: world orbit, pose pairing, frame pacing (2026-12-05 15:00 to 15:50, buildid 26720422, RigB, SteamVR null headset at displayFrequency 72)
+
+Steve (build 7, RigA): the world jitters and sits in a position that is "not normal", worse than dropped frames; the mod costs performance.
+- **Camera maths verified** (scratchpad rotfit.py / pitchfit.py against grabbed eyes): yaw NCC 0.877 at a 0.92 noise floor, Tx 1.05; pitch Ty 1.000; head moves on x, y, z with `fakehead`. Not the cause.
+- **Pose pairing, the main cause found.** The game thread sets the eye cameras for frame N+1 before the render thread submits frame N, so the pose sent with a picture could be the next frame's (RigB free-running: 9 of 180 wrong). Fix: a ring of drawn pose pairs keyed by camera sequence; the eye copy notes which pair it copied; the submit sends that pair (`pair <on> <lag>`). `tools\pairtest.sh` alternates +-20 deg test yaw each frame and checks the sent sign against the picture: 6 of 6, 4 of 4 and, on the final binary, 6 of 6 (`snaps\fin_log.txt`).
+- **Torn head pose.** `g_headPose` was written on the game thread and read on the render thread without a lock. Now one locked snapshot per camera pair (`g_headLock`).
+- **Slowdown reproduced** with RigB's null headset at a real 72 (steamvr.vrsettings displayFrequency 72): game 49 fps with the headset, 72 without. Cause: the OpenXR session used the game's own command queue, so SteamVR's waits stalled the game's GPU work. Fix: the mod's own direct queue, fenced both ways with the game queue (env RRVR_GAME_QUEUE goes back). Game 72.00 fps, GPU 56% to 88% busy, xrEndFrame 0.33 ms.
+- **RigA build 7 fpsVR** (Pimax Dream Air 72 Hz, RTX 5090, 14:22 to 14:29, `fpsvr\History_1796480556.json`): 27025 frames, 8006 reprojected (30%), app GPU median 9.5 ms (p90 16.1), app CPU median 18.8 ms (p90 26.9). CPU over the 13.9 ms budget is the time from xrBeginFrame to the picture: the game's frames ran on its own 72 Hz clock, out of phase with the headset.
+- **Pacing (build 8):** each game frame starts when the worker's xrWaitFrame returns (`XrPaceWait`, as RiftApartVR does; `pace 0/1`, default 1). XRSTAT now logs pace wait and "begin to picture ready".
+- **RigB's compositor runs about 48 frames a second whatever the app does** (vrcompositor.txt: 17990 presents in 373 s, 12776 in 266 s, nearly all marked reprojected even with no app). So with pace on RigB the game runs 48 fps at game speed 1.00 (pace waits 1.58 s of 2 s: idle, not load); pace off 72 fps. RigB cannot judge headset pacing; RigA can. Begin to picture ready on RigB: pace on 5.3 ms, off 6.2 ms.
+- SteamVR per-app setting `steam.app.4084710` prediction 0, throttling 0 added on RigB (backup `C:\VRLab\backups\RaymanRetoldVR\steamvr.vrsettings.20261205_1525`); no change on RigB.
+- Stereo on the final binary: `snaps\fst_0.bmp`/`fst_1.bmp`, 44 tiles, dy median 0, dx -20 (near) to -76 (far).
+- Build 8 defaults to the 3D world (ini key `GamePicture8`, so an old Auto does not carry over). Pause in play: no UI in either eye (`snaps\pz*`).
+
+## Build 8 feedback and build 9 (2026-12-05 17:20 to 17:45, buildid 26720422, RigB RTX 4090, null headset; it ran at 144 Hz after another session reset displayFrequency)
+
+Steve, build 8 run on RigA (16:16 to 16:29, `riga_20261205_165001_RaymanRetoldVR.log`, `fpsvr\History_1796487389.json`): orbit and speed better, screen/HUD/3D split right, world still "weaves and flows", performance still harder than it should be, picture not as crisp as it should be.
+- fpsVR build 7 vs 8: reprojected 30% -> 9%, app CPU median 18.8 -> 11.3 ms. fpsVR app GPU (2.8 ms) now only measures the mod's own queue, so it is not the game's GPU time. TICK median 71.99, p10 68.5; XRSTAT begin to picture ready 13.8 ms (the whole period). Steve changed upscaler mode 1 -> 2 and quality 1/4/2/1 during the run; motion blur 0 -> 1 at 16:29 (game menu).
+- **Weave** (`camtrace`, `tools\camtrace.py`, `snaps\ct1.txt`): the game camera's movement is interpolated smoothly at 72 with the 60 Hz tick (no stalled frames, 0 steps every 6th frame is covered by interp). But it turns as it follows Rayman: 6 deg in a 5.5 s run (0.035 deg a frame, about 2.6 deg/s), 12.8 deg in 4.6 s in another. In VR the whole world turns around the player. Build 9: View tab "Camera turns" With the game / Locked (`camlock`), locked takes the game camera's rotation at turn-on or recenter and keeps only its position.
+- **Stereo cost** (pace 0, fps 300, standing, GPU 97% both): one eye (Stereo3D 0) 144 fps, game frame 6.95 ms; both eyes (mode 4) 70 fps, 14.28 ms. Ratio 2.05: the engine's stereo is two full views and nothing shared, with about 5% overhead (includes the eye copy). A from-scratch second view would also be two full views; only sharing shadows/culling between eyes would save, which this engine does not offer without deep work. Not worth rebuilding.
+- **Eyes**: static grab `snaps\sh_*`: laplacian variance 217.5 / 217.6 (equal), no doubled edges from the other eye; running grab `snaps\mv_*`: no ghosting. So no shared upscaler history visible. Stereo dy median 0 throughout.
+- **Resolution shape**: the game keeps a 16:9 buffer, the eye view is about 2.16 x 1.75 in tangents, so the picture is drawn wider than tall per degree: at RigA's 4672x2628 per eye, horizontal about 2160 px per unit tangent, vertical about 1500, against the Pimax's asked 3961x3443 (about 1960 / 1970). Vertical is about 24% under, horizontal about 10% over. Grabbed eyes: mean |dI/dx| 2.7 vs |dI/dy| 3.9 per pixel, consistent. This vertical softness is likely part of "not crisp".
+- **Effects**: vignette was still on (1) after FX off; build 9 turns it off and writes DOF 0. Sharpening float at exe+0x8CA6750 = 0.4 (game default), live: laplacian variance 239.8 (0), 264.1 (0.4), 319.5 (1.0). Build 9 View tab "Sharpening" (0 to 1.5, default 0.4, `sharpen`). No film grain or lens distortion settings exist (HOOK_MAP 5).
+- **Head prediction**: paced, XrLocateEyes used g_frameTime + period, read before the worker's xrBeginFrame sets g_frameTime, so the target time could be one frame off at random. Build 9 uses the latest xrWaitFrame's display time (`predict n` adds periods).
+- Build 9 checks on RigB: pairing 6 of 6 (`snaps\b9p_log.txt`), stereo dy 0 (`snaps\b9_*`), camlock and sharpen commands logged.
+- **Hidden settings list** (Steve asked 2026-12-05 evening): all 154 engine settings with their globals are in `re\settings_globals.txt` (from the registration functions); the menu shows about 20 (see "Graphics menu" above). Next: measure on/off cost of shading rate (VRS), contact shadows, SSR, RT diffuse/sun shadows/RTXDI/ray reconstruction, volumetric clouds, shadow distance and cascades, detail and LOD tiers, TAA mode on RigB, then menu rows for the ones that help.
+
+## Hidden settings cost, 2026-12-05 19:35 to 19:44 (buildid 26720422, RigB RTX 4090, build 9, both eyes 5216x2934, pace 0, fps 300, standing in the treehouse hub)
+
+`tools\settings_cost.sh` (poke the global every frame, two 2 s TICK windows each, baseline right before), `snaps\setcost.txt`. Current values read first: Raytracing Enabled (0x8460ED0) 1, RT diffuse 0, RT sun shadows 0, ray reconstruction 0, reflection probes 0, contact shadows 0 0 0, volumetric clouds 1/3, shadow distance 300, cascades 4, cloud shadows 1, SSS 1, vegetation 1, object detail 1.0, character detail 1.414, vista distance 900, TAA mode 2, post effect scale 0.875, local exposure 2, RT probe updates 256, shading rate float 1.0.
+| Change | base fps | test fps |
+|---|---|---|
+| Raytracing Enabled 1 -> 0 | 69.21 | 58.08 (slower) |
+| Volumetric clouds off | 69.66 | 69.33 |
+| Sub-surface scattering off | 69.03 | 69.63 |
+| Shadow distance 300 -> 100 | 69.34 | 69.32 |
+| Cloud shadows off | 69.20 | 69.37 |
+| Vegetation 1 -> 0 | 69.19 | 69.33 |
+| Character detail 1.41 -> 1 | 69.39 | 69.35 |
+| Object detail 1 -> 0.5 | 69.40 | 69.53 |
+| Vista distance 900 -> 300 | 69.45 | 69.38 |
+| Post effect scale 0.875 -> 0.7 | 69.19 | 70.00 |
+- **Writing local exposure (0x845C5F0) 2 -> 0 crashed the game at once** (19:43:42, no dump). Its callback is plain but other code reads it; never poke it.
+- Most writes changed nothing measurable: either not used in this scene, or the global alone does not apply without the (often protected) callback. Not verified which.
+- 19:46 relaunch did not start (Ubisoft start race twice); Death Stranding took RigB at 19:48, so the ray tracing picture check and the RT probe update test are not done.
+- Reading: "Raytracing Enabled" 0 is most likely the engine's software (compute) tracing fallback for its GI, which is slower than hardware RT on an RTX card; that fits 69 -> 58 fps. Not verified by picture. The ray tracing the game uses is its GI (menu: Global illumination quality and resolution); RT specular is a menu row (Off), RT diffuse, RT sun shadows, ray reconstruction and RT reflection probes read 0 (off).
+
+## Eye shape: where the 16:9 lock is (2026-12-05 23:05 to 23:27, buildid 26720422, RigB, read-only probes)
+
+Steve 23:05: make the game draw something other than 16:9 per eye. RigA asks 3756x3264 per eye (`XR headset ... recommended 3756x3264`, Pimax Dream Air at his SteamVR scale); we draw 4672x2628 (same pixel count, 16:9).
+- `clientsize 3600 3120`: eye buffer 3600x3120, picture rows 552..2577 (3600x2025, 16:9) with black bars (`snaps\ar1_0.bmp`). 72.00 fps there.
+- `tools\memscan.py` (ReadProcessMemory, read-only): 16/9 floats in the image's writable data only at 0x836224C and 0x8D00BD4. Poking 0x8D00BD4 to 1.1502 every frame plus a resize: still bars (`ar2`).
+- `tools\aspect_refs.py`: code that loads 16/9 constants: 0x3A20ADE, 0x3F60351, 0x3F839D0, 0x3FC0615.. (rect function 0x3FC0540 gated by byte 0x836225C, modes from byte [0x8CABC20]+0xE8, 50 px margins: a UI/safe-area rect), 0x4022355 (UI). Poking byte 0x836225C 1 -> 0 every frame: still bars (`ar3`). Read-only constants 16/9 at 0x5A09880, 9/16 at 0x5A09884 (rdata, not touched).
+- Viewport probe (`rrvr_vp_probe.txt` in the game folder or env RRVR_VP_PROBE, command `vplog n`, hook on RSSetViewports): no calls logged at all in play, so the scene is drawn without RSSetViewports on hooked lists (compute / ExecuteIndirect, or a wrapped list). The bars are most likely decided where the engine picks its render size from the output size, not by a viewport. Not found. Next step needs a static pass (Fable, Steve's OK) on the render-size computation or the clamp that produced 1.81 as the widest filled aspect.

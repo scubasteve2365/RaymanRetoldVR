@@ -30,8 +30,21 @@ void XrSetMenuPlace(float distance, float width, float drop);
 float XrScreenDist();
 // Lab: a status line every few seconds (frames begun, submitted, dropped).
 void XrStats();
+void XrPaceWait();
+void XrSetPredictAdd(int n);
+void XrSetPace(int on);
+int XrPaceOn();
+double XrPaceMs();
 // Game thread: newest eye poses in the LOCAL space and the eye tangents (left, right, up, down; positive numbers).
 // pose: qx qy qz qw px py pz. False until the runtime gives a frame.
 bool XrLocateEyes(float pose[2][7], float tans[2][4]);
 // Projection layer with the poses the eyes were drawn with (camera from the headset), or the stereo screen quads.
 void XrSetProjection(bool on);
+
+// Lab: milliseconds spent in XrSubmit since the last call, the part of it spent waiting (fence, swapchain image), and calls.
+void XrSubmitCost(double* totalMs, double* waitMs, int* count);
+void XrSubmitStages(char* out, size_t n, int count);
+void XrSetEndOnWorker(int on);
+double XrEndFrameMs();  // total ms in xrEndFrame since the last call, any thread
+// The game UI panel: on, the UI picture is not premultiplied (lab), width as a share of the screen width.
+void XrSetUiPanel(int on, int unpremul, float widthScale);
