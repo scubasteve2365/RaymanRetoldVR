@@ -47,7 +47,8 @@ static const char* kVersionNames[] = {
 };
 
 void SlInstall(); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
-static const char* kBuild = "build 12 (2026-12-06)";
+static void DlssStat();
+static const char* kBuild = "build 13 dev (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -470,6 +471,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
         s.frames ? s.rawSum / s.frames * 1000 : 0, s.rawMax * 1000, s.interpMin, s.interpMax,
         app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f, g_totalFrames);
     SlStats((unsigned)s.frames);
+    DlssStat();
     {
       LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
       double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
@@ -892,12 +894,72 @@ static void* AspCtrl(void* cb) {
 // In VR (Stereo3D mode 4) Streamline gets no calls at all (2026-12-06 11:47), so this finds the caller that skips it.
 using DlssUpFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 static DlssUpFn g_origDlssUp;
-static std::atomic<int> g_dlssUpN{0};
+static std::atomic<int> g_dlssUpN{0}, g_upLog{0}, g_dlssEyes{0};  // g_dlssEyes: Streamline viewport id for the right eye (0 = off)
 static std::atomic<uintptr_t> g_dlssUpRet{0};
 static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
   g_dlssUpN++; g_dlssUpRet = (uintptr_t)_ReturnAddress();
-  return g_origDlssUp(a, b, c, d);
+  // Which eye: the slot's current view (as exe+3933C9B..: thread-local frame index byte +0x1B1, slot+0xFCC4, slot+0xFCB0),
+  // then the view's eye index at +0x4B5E0.
+  int eye = -1;
+  uint8_t* slot = (uint8_t*)b;
+  if (slot) {
+    uint32_t tlsIdx = *(uint32_t*)(g_base + 0x8D65780);
+    uint8_t* t = ((uint8_t**)__readgsqword(0x58))[tlsIdx];
+    if (t) { uint32_t vi = *(uint32_t*)(slot + 0xFCC4 + 4 * t[0x1B1]); uint8_t* views = *(uint8_t**)(slot + 0xFCB0); if (views) eye = *(int*)(views + (uint64_t)vi * 0x4B6D0 + 0x4B5E0); }
+  }
+  uint64_t r;
+  if (eye == 1 && g_dlssEyes.load()) {
+    // Right eye: the game's once-a-frame guard (cache+0x250 == frame counter exe+86E09E8) would refuse it and mark DLSS
+    // failed. Let it through as "the next frame" (no history reset) and give it its own Streamline viewport, so DLSS
+    // keeps a separate history for each eye.
+    uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
+    uint32_t frame = *(uint32_t*)(g_base + 0x86E09E8);
+    uint32_t oldId = *(uint32_t*)(slot + 0x20);
+    *(uint32_t*)(cache + 0x250) = frame - 1;
+    *(uint32_t*)(slot + 0x20) = (uint32_t)g_dlssEyes.load();
+    r = g_origDlssUp(a, b, c, d);
+    *(uint32_t*)(slot + 0x20) = oldId;
+  } else r = g_origDlssUp(a, b, c, d);
+  if (g_upLog.load() > 0) { g_upLog--; Log("DLSSUP upscale eye %d this %p slot %p -> %llu", eye, a, b, (unsigned long long)r); }
+  return r;
 }
+// Lab probe (build 13 dev): exe+3933150 (plain code, one caller exe+406C9AA) decides whether a view gets the slot's
+// Gfx_DLSS object as its upscaler (view+0x33570). Logs calls, results and the view's index at +0x4B5E0.
+// g_dlssForce 1 overrides a false result (lab only).
+using DlssViewFn = bool(__fastcall*)(void*, uint8_t*);
+static DlssViewFn g_origDlssView;
+static std::atomic<int> g_dlssViewN{0}, g_dlssViewTrue{0}, g_dlssViewLog{0}, g_dlssForce{0};
+// slDLSSGetOptimalSettings, called through the game's function pointer exe+8AA26A8 (Streamline, not game code).
+// Swapped in the pointer (data) to log what DLSS answers: optimal, min and max render size for the output size.
+using OptFn = int(__cdecl*)(const uint8_t*, uint8_t*);
+static OptFn g_origOpt;
+static std::atomic<int> g_optLog{0};
+static int __cdecl OptHook(const uint8_t* o, uint8_t* r) {
+  int rc = g_origOpt(o, r);
+  if (g_optLog.load() > 0) { g_optLog--; const uint32_t* a = (const uint32_t*)(o + 32); const uint32_t* b = (const uint32_t*)(r + 32);
+    Log("DLSSOPT mode %u output %ux%u -> rc %d optimal %ux%u min %ux%u max %ux%u", a[0], a[1], a[2], rc, b[0], b[1], b[3], b[4], b[5], b[6]); }
+  return rc;
+}
+static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
+  { void** pp = (void**)(g_base + 0x8AA26A8); void* cur = *pp;
+    if (cur && cur != (void*)&OptHook) { g_origOpt = (OptFn)cur; *pp = (void*)&OptHook; Log("DLSSOPT pointer exe+8AA26A8 %p swapped for the probe", cur); } }
+  bool r = g_origDlssView(dlss, view);
+  g_dlssViewN++; if (r) g_dlssViewTrue++;
+  if (g_dlssViewLog.load() > 0 && view) {
+    g_dlssViewLog--;
+    int idx = *(int*)(view + 0x4B5E0);
+    uint8_t* blk = view + (int64_t)idx * 0x7570 + 0x35590;  // as exe+3933178..
+    int* rr = (int*)(blk + 0x284);                           // render rect: left, top, right, bottom
+    using GetFn = uint8_t*(__fastcall*)(uint8_t*);
+    uint8_t* o = ((GetFn)(g_base + 0x3BCCD30))(blk);         // output owner: rect at +0x264
+    int* orc = o ? (int*)(o + 0x264) : nullptr;
+    Log("DLSSVIEW view %p index %d result %d | render %d,%d..%d,%d (%dx%d) | output %d,%d..%d,%d (%dx%d)", view, idx, (int)r,
+        rr[0], rr[1], rr[2], rr[3], rr[2] - rr[0], rr[3] - rr[1], orc ? orc[0] : 0, orc ? orc[1] : 0, orc ? orc[2] : 0, orc ? orc[3] : 0, orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0);
+  }
+  if (!r && g_dlssForce.load()) r = true;
+  return r;
+}
+static void DlssStat() { int n = g_dlssViewN.exchange(0), t = g_dlssViewTrue.exchange(0), u = g_dlssUpN.load(); Log("DLSSSTAT view check calls %d true %d | upscale calls so far %d", n, t, u); }
 // Render scale of the eye picture (eye loop exe+406B3A8 calls the view's resolution scaler exe+3955E10, which
 // writes x, y scale to rdx). In VR no upscaler runs (Streamline gets no calls, Gfx_DLSS::Upscale is never called:
 // the eye views have no upscaler at view+0x33570), so a scale under 1 is shown blown up with no filtering, the
@@ -1091,6 +1153,9 @@ static void HandleCommand(const std::string& line) {
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
   else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
   else if (c == "dof") { g_dofOff = atoi(arg) ? 0 : 1; Log("CMD level depth of field %s (renders seen %d, with DOF on %d)", g_dofOff ? "off" : "as the game sets it", (int)g_dofSeen, (int)g_dofOnSeen); }
+  else if (c == "dlssview") { int n = atoi(arg); if (n <= 0) n = 8; g_dlssViewLog = n; g_optLog = n; g_upLog = n; Log("CMD logging the next 8 DLSS view checks"); }
+  else if (c == "dlsseyes") { g_dlssEyes = atoi(arg); Log("CMD DLSS right eye viewport %d (0 = off)", g_dlssEyes.load()); }
+  else if (c == "dlssforce") { g_dlssForce = atoi(arg); Log("CMD DLSS view check forced true: %d", g_dlssForce.load()); }
   else if (c == "dlssup") { uintptr_t r = g_dlssUpRet.load(); Log("CMD DLSS upscale calls %d, last return exe+%llX", g_dlssUpN.exchange(0), r ? (unsigned long long)(r - (uintptr_t)g_base) : 0ull); }
   else if (c == "rscale") { g_rscale = (float)atof(arg); Log("CMD render scale %.3f (0 = the game's); scaler calls %d, game asked %.3f x %.3f", (float)g_rscale, g_scaleCalls.exchange(0), (float)g_scaleSeenX, (float)g_scaleSeenY); }
   else if (c == "sllog") { SlDetail(atoi(arg) > 0 ? atoi(arg) : 12); Log("CMD log the next Streamline calls"); }
@@ -1246,6 +1311,11 @@ static DWORD WINAPI StartThread(void*) {
     static const uint8_t kUp[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x4C, 0x89, 0xCB, 0x4D, 0x89, 0xC6, 0x49, 0x89, 0xD7, 0x48, 0x89, 0xCF};
     uint8_t* p = g_base + 0x3933BB0;  // the bytes repeat in 3 places: checked at the vtable's address instead
     if (memcmp(p, kUp, sizeof kUp) == 0 && *(uint8_t**)(g_base + 0x6062D40) == p) { int r1 = MH_CreateHook(p, (void*)&DlssUpHook, (void**)&g_origDlssUp), r2 = MH_EnableHook(p); Log("HOOK DLSS upscale probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS upscale probe: bytes or vtable differ, not hooked");
+  }
+  {
+    static const uint8_t kDv[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x18, 0x01, 0x00, 0x00, 0x48, 0x89, 0xD3, 0x48, 0x89, 0xCF};
+    uint8_t* p = g_base + 0x3933150;
+    if (memcmp(p, kDv, sizeof kDv) == 0) { int r1 = MH_CreateHook(p, (void*)&DlssViewHook, (void**)&g_origDlssView), r2 = MH_EnableHook(p); g_dlssViewLog = 8; g_optLog = 8; Log("HOOK DLSS view check probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS view check probe: bytes differ, not hooked");
   }
   {
     Sig sSc{"EYE_RENDER_SCALE_CALL", "48 8B 8E C0 01 00 00 48 8D 94 24 E0 00 00 00 E8 ?? ?? ?? ??", 0x406B399};
