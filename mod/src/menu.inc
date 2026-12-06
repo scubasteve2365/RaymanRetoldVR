@@ -13,7 +13,7 @@ struct Settings {
   float stageWidth = 2.3f;   // m: about 50 degrees wide at 2.5 m, so all four edges are in view
   int screenMode = 1;        // 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world (default, Steve 2026-12-05: the UI goes on its panel), 2 Screen
   float depth = 1.0f;        // x eye offsets
-  int camLock = 0;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
+  int camLock = 1;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int eyeShape = 1;          // 1: the headset's own shape (Free Aspect on the game's viewport, default from build 10), 0: 16:9 eyes as in builds 4 to 9; next launch
@@ -37,7 +37,7 @@ static void SettingsLoad() {
   g_set.depth = IniF("Depth", d.depth);
   g_set.worldSize = IniF("WorldSize", d.worldSize);
   g_set.eyeShape = IniF("EyeShape", (float)d.eyeShape) != 0 ? 1 : 0;
-  g_set.camLock = IniF("CameraTurnLocked", (float)d.camLock) != 0 ? 1 : 0;
+  g_set.camLock = IniF("CameraTurnLocked12", (float)d.camLock) != 0 ? 1 : 0;
   g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
@@ -49,7 +49,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
