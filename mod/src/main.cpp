@@ -46,9 +46,9 @@ static const char* kVersionNames[] = {
 #include "version_names.inc"
 };
 
-void SlInstall(); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
+void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 13 dev (2026-12-06)";
+static const char* kBuild = "build 13 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -894,8 +894,9 @@ static void* AspCtrl(void* cb) {
 // In VR (Stereo3D mode 4) Streamline gets no calls at all (2026-12-06 11:47), so this finds the caller that skips it.
 using DlssUpFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
 static DlssUpFn g_origDlssUp;
-static std::atomic<int> g_dlssUpN{0}, g_upLog{0}, g_dlssEyes{0};  // g_dlssEyes: Streamline viewport id for the right eye (0 = off)
+static std::atomic<int> g_dlssUpN{0}, g_upLog{0}, g_dlssEyes{40};  // build 13: DLSS per eye on by default  // g_dlssEyes: Streamline viewport id for the right eye (0 = off)
 static std::atomic<uintptr_t> g_dlssUpRet{0};
+static std::atomic<uint64_t> g_dlssEyesOkTick{0};  // last time the second eye's DLSS upscale succeeded
 static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
   g_dlssUpN++; g_dlssUpRet = (uintptr_t)_ReturnAddress();
   // Which eye: the slot's current view (as exe+3933C9B..: thread-local frame index byte +0x1B1, slot+0xFCC4, slot+0xFCB0),
@@ -908,19 +909,48 @@ static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
     if (t) { uint32_t vi = *(uint32_t*)(slot + 0xFCC4 + 4 * t[0x1B1]); uint8_t* views = *(uint8_t**)(slot + 0xFCB0); if (views) eye = *(int*)(views + (uint64_t)vi * 0x4B6D0 + 0x4B5E0); }
   }
   uint64_t r;
-  if (eye == 1 && g_dlssEyes.load()) {
+  static uint64_t s_state28[3]; static bool s_have28[3]; static uint8_t s_rect[3][16];
+  if (g_upLog.load() > 0) { uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20); Log("DLSSUP before eye %d frame %u last %u", eye, *(uint32_t*)(g_base + 0x86E09E8), *(uint32_t*)(cache + 0x250)); }
+  if ((eye == 1 || eye == 2) && g_dlssEyes.load()) {
+    // Both eyes: the guard's "last frame" (cache+0x250) is set to the previous count when this eye was upscaled within
+    // the last few counts, so neither eye's history is reset (the counter moves more than once a frame in VR, which
+    // reset the left eye every frame: SLSTAT reset 112 of 112, 16:50).
+    static uint32_t s_last[3];
+    uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
+    uint32_t frame = *(uint32_t*)(g_base + 0x86E09E8);
+    uint32_t gap = frame - s_last[eye];
+    if (s_last[eye] && gap >= 1 && gap <= 4) *(uint32_t*)(cache + 0x250) = frame - 1;
+    else if (eye == 2) *(uint32_t*)(cache + 0x250) = frame - 2;  // let it through, with a reset (first frame or after a pause)
+    s_last[eye] = frame;
+    // Per-eye state at this+0x28: the left eye's call leaves a value there, the right eye's call leaves 0, and the
+    // next left eye then resets its history (SLSTAT 17:15: reset on vp 8 every frame). Each eye gets its own copy back.
+    if (s_have28[eye]) *(uint64_t*)((uint8_t*)a + 0x28) = s_state28[eye];
+    // And the cache's last output rect (cache+0x234..0x243, compared at exe+3933F56 to decide a reset).
+    if (s_have28[eye]) memcpy(cache + 0x234, s_rect[eye], 16);
+    if (g_upLog.load() > 0) { const int* rc = (const int*)(cache + 0x234); Log("DLSSUP eye %d cache rect %d %d %d %d", eye, rc[0], rc[1], rc[2], rc[3]); }
+  }
+  if (eye == 2 && g_dlssEyes.load()) {  // the view index reads 1 at the left eye's call and 2 at the right eye's (log 16:20)
     // Right eye: the game's once-a-frame guard (cache+0x250 == frame counter exe+86E09E8) would refuse it and mark DLSS
     // failed. Let it through as "the next frame" (no history reset) and give it its own Streamline viewport, so DLSS
     // keeps a separate history for each eye.
     uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
     uint32_t frame = *(uint32_t*)(g_base + 0x86E09E8);
     uint32_t oldId = *(uint32_t*)(slot + 0x20);
-    *(uint32_t*)(cache + 0x250) = frame - 1;
     *(uint32_t*)(slot + 0x20) = (uint32_t)g_dlssEyes.load();
+    {
+      static uint32_t s_optFrame = 0; static int s_optRc = -99;
+      int rc = SlSetOptionsFor((uint32_t)g_dlssEyes.load(), cache + 0x88, *(void**)(g_base + 0x8AA2738));  // game's slDLSSSetOptions pointer; options at cache+0x88 (exe+3934266)
+      if (rc != s_optRc || frame - s_optFrame > 600) { Log("DLSSEYE right eye options for viewport %d: %d", g_dlssEyes.load(), rc); s_optRc = rc; s_optFrame = frame; }
+    }
+    SlViewportOverride((uint32_t)g_dlssEyes.load());
     r = g_origDlssUp(a, b, c, d);
+    SlViewportOverride(0);
     *(uint32_t*)(slot + 0x20) = oldId;
   } else r = g_origDlssUp(a, b, c, d);
-  if (g_upLog.load() > 0) { g_upLog--; Log("DLSSUP upscale eye %d this %p slot %p -> %llu", eye, a, b, (unsigned long long)r); }
+  if (eye == 2 && r && g_dlssEyes.load()) g_dlssEyesOkTick = GetTickCount64();
+  if ((eye == 1 || eye == 2) && g_dlssEyes.load()) { s_state28[eye] = *(uint64_t*)((uint8_t*)a + 0x28); memcpy(s_rect[eye], *(uint8_t**)((uint8_t*)a + 0x20) + 0x234, 16); s_have28[eye] = true; }
+  if (g_upLog.load() > 0) { g_upLog--; uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
+    Log("DLSSUP upscale eye %d frame %u last %u this+0x28 %llu -> %llu", eye, *(uint32_t*)(g_base + 0x86E09E8), *(uint32_t*)(cache + 0x250), *(unsigned long long*)((uint8_t*)a + 0x28), (unsigned long long)r); }
   return r;
 }
 // Lab probe (build 13 dev): exe+3933150 (plain code, one caller exe+406C9AA) decides whether a view gets the slot's
@@ -972,7 +1002,11 @@ static std::atomic<float> g_scaleSeenX{0.f}, g_scaleSeenY{0.f};
 static void* __fastcall ScaleHook(void* scaler, float* out) {
   void* r = g_origScale(scaler, out);
   g_scaleCalls++;
-  if (out) { g_scaleSeenX = out[0]; g_scaleSeenY = out[1]; float f = g_rscale.load(); if (f > 0.f && g_vrOn.load()) { out[0] = f; out[1] = f; } }
+  if (out) { g_scaleSeenX = out[0]; g_scaleSeenY = out[1]; float f = g_rscale.load();
+    // Build 13: while DLSS runs for both eyes (second eye upscaled in the last half second) the game's own scale stays
+    // (DLSS brings each eye back to full size); otherwise full size as in build 11 (no upscaler, e.g. FSR or TAA chosen).
+    if (f > 0.f && g_dlssEyes.load() && GetTickCount64() - g_dlssEyesOkTick.load() < 500) f = 0.f;
+    if (f > 0.f && g_vrOn.load()) { out[0] = f; out[1] = f; } }
   return r;
 }
 using DofRenderFn = uint64_t(__fastcall*)(void*, void*, void*, void*);
@@ -1154,7 +1188,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "vplog") { extern std::atomic<int> g_vpLog; g_vpLog = atoi(arg); Log("CMD viewport log %d", atoi(arg)); }
   else if (c == "dof") { g_dofOff = atoi(arg) ? 0 : 1; Log("CMD level depth of field %s (renders seen %d, with DOF on %d)", g_dofOff ? "off" : "as the game sets it", (int)g_dofSeen, (int)g_dofOnSeen); }
   else if (c == "dlssview") { int n = atoi(arg); if (n <= 0) n = 8; g_dlssViewLog = n; g_optLog = n; g_upLog = n; Log("CMD logging the next 8 DLSS view checks"); }
-  else if (c == "dlsseyes") { g_dlssEyes = atoi(arg); Log("CMD DLSS right eye viewport %d (0 = off)", g_dlssEyes.load()); }
+  else if (c == "dlsseyes") { g_dlssEyes = atoi(arg); SlEyeResetFix(g_dlssEyes.load() ? 1 : 0); Log("CMD DLSS right eye viewport %d (0 = off)", g_dlssEyes.load()); }
   else if (c == "dlssforce") { g_dlssForce = atoi(arg); Log("CMD DLSS view check forced true: %d", g_dlssForce.load()); }
   else if (c == "dlssup") { uintptr_t r = g_dlssUpRet.load(); Log("CMD DLSS upscale calls %d, last return exe+%llX", g_dlssUpN.exchange(0), r ? (unsigned long long)(r - (uintptr_t)g_base) : 0ull); }
   else if (c == "rscale") { g_rscale = (float)atof(arg); Log("CMD render scale %.3f (0 = the game's); scaler calls %d, game asked %.3f x %.3f", (float)g_rscale, g_scaleCalls.exchange(0), (float)g_scaleSeenX, (float)g_scaleSeenY); }

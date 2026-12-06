@@ -33,11 +33,33 @@ static ConstFn g_origConst;
 
 static std::atomic<int> g_detail{0};   // log the next n calls in full
 static std::mutex g_mx;
+static uint32_t g_reset8, g_resetOther;
 static uint32_t g_evalN[4], g_evalOther, g_evalFail, g_tagN, g_constN, g_resetN;
 static uint32_t g_vpMask;               // viewports seen (bit per id < 32)
 static char g_tagLast[16][128];         // last tag line per buffer type (0..15)
 static float g_jit[2][2];               // last jitter per viewport 0/1
 static int g_lastEvalResult;
+// Per-eye DLSS (build 13): while the right eye's upscale runs, every Streamline call it makes is sent to this viewport
+// instead (0 = off). The ViewportHandle type id is learned from the first slSetConstants call.
+static std::atomic<uint32_t> g_vpOverride{0};
+static uint8_t g_vpHdr[32]; static std::atomic<bool> g_vpTypeKnown{false};  // header (next, type id, version) of a real ViewportHandle
+static std::atomic<uint32_t> g_ovrN{0};
+static std::atomic<int> g_eyeResetFix{1}; static std::atomic<uint64_t> g_ovrTick{0}; static std::atomic<uint8_t> g_lastReset2{1}; static std::atomic<uint32_t> g_resetFixed{0};
+void SlEyeResetFix(int on) { g_eyeResetFix = on; }
+void SlViewportOverride(uint32_t vp) { g_vpOverride = vp; if (vp) g_ovrTick = GetTickCount64(); }
+// slDLSSSetOptions(viewport, options) for our own viewport, with the game's current options (the game calls it only
+// when its options change, so a second viewport never gets any: evaluate then fails with 26, missing constants).
+int SlSetOptionsFor(uint32_t vp, const void* options, void* fn) {
+  if (!fn || !g_vpTypeKnown.load() || !Readable(options, 64)) return -1;
+  uint8_t vh[40]; memcpy(vh, g_vpHdr, 32); *(uint32_t*)(vh + 32) = vp; *(uint32_t*)(vh + 36) = 0;
+  return ((int(__cdecl*)(const void*, const void*))fn)(vh, options);
+}
+// Returns a pointer to use instead of vh: a copy with the value replaced when the override is on.
+static const void* Ovr(const void* vh, uint8_t* buf) {
+  uint32_t o = g_vpOverride.load();
+  if (!o || !Readable(vh, 40)) return vh;
+  memcpy(buf, vh, 40); *(uint32_t*)(buf + 32) = o; g_ovrN++; return buf;
+}
 
 static const char* BufName(uint32_t t) {
   static const char* n[] = {"depth", "mvec", "hudless", "in-color", "out-color", "rr-albedo", "rr-specalb", "rr-indirect", "rr-reflect", "rr-normal", "rr-rough", "rr-?", "ui-color+a", "ui-color", "?", "?"};
@@ -45,6 +67,13 @@ static const char* BufName(uint32_t t) {
 }
 
 static int __cdecl HookEval(uint32_t feature, const void* frame, const void** inputs, uint32_t n, void* cmd) {
+  const void* in2[16]; uint8_t vb[40]; uint32_t evp = 0xFFFFFFFFu;
+  if (n <= 16 && Readable(inputs, 8 * n)) {
+    memcpy(in2, inputs, 8 * n);
+    for (uint32_t i = 0; i < n; i++)
+      if (g_vpTypeKnown.load() && Readable(in2[i], 40) && memcmp((const uint8_t*)in2[i] + 8, g_vpHdr + 8, 16) == 0) { in2[i] = Ovr(in2[i], vb); evp = ViewportOf(in2[i]); }
+    inputs = in2;
+  }
   int r = g_origEval(feature, frame, inputs, n, cmd);
   uint32_t vp = 0xFFFFFFFFu;
   for (uint32_t i = 0; i < n && i < 8 && Readable(inputs, 8 * (i + 1)); i++)
@@ -56,7 +85,7 @@ static int __cdecl HookEval(uint32_t feature, const void* frame, const void** in
     g_lastEvalResult = r;
     if (vp < 32) g_vpMask |= 1u << vp;
   }
-  if (g_detail.load() > 0) { g_detail--; Log("SLCALL evaluate feature %u inputs %u first input value %u result %d thread %lu", feature, n, vp, r, GetCurrentThreadId()); }
+  if (g_detail.load() > 0) { g_detail--; Log("SLCALL evaluate feature %u inputs %u viewport %d result %d thread %lu", feature, n, (int)evp, r, GetCurrentThreadId()); }
   return r;
 }
 
@@ -82,11 +111,23 @@ static int __cdecl HookTag(const void* frame, const void* viewport, const void* 
   }
   { std::lock_guard<std::mutex> l(g_mx); g_tagN++; if (vp < 32) g_vpMask |= 1u << vp; }
   if (detail) g_detail--;
-  return g_origTag(frame, viewport, tags, n, cmd);
+  uint8_t vb[40]; return g_origTag(frame, Ovr(viewport, vb), tags, n, cmd);
 }
 
 static int __cdecl HookConst(const void* c, const void* frame, const void* viewport) {
+  if (!g_vpTypeKnown.load() && Readable(viewport, 40)) { memcpy(g_vpHdr, viewport, 32); *(void**)g_vpHdr = nullptr; g_vpTypeKnown = true; }
+  uint8_t vb[40]; viewport = Ovr(viewport, vb);
   uint32_t vp = ViewportOf(viewport);
+  // Per-eye DLSS: the game's own check marks the first eye (viewport 8) for a history reset every frame (it compares
+  // against state the second eye left), while the second eye's flag follows real resets (camera cuts). The first eye
+  // takes the second eye's last flag instead.
+  alignas(16) static thread_local uint8_t cb[512];
+  if (g_eyeResetFix.load() && Readable(c, 452)) {
+    uint8_t rflag = ((const uint8_t*)c)[447];
+    if (g_vpOverride.load()) g_lastReset2 = rflag;
+    else if (vp == 8 && rflag && GetTickCount64() - g_ovrTick.load() < 1000) {  // only while a second eye is being upscaled
+      memcpy(cb, c, 452); cb[447] = g_lastReset2.load(); c = cb; g_resetFixed++; }
+  }
   if (Readable(c, 452)) {
     const uint8_t* b = (const uint8_t*)c;
     const float* j = (const float*)(b + 352);
@@ -94,7 +135,7 @@ static int __cdecl HookConst(const void* c, const void* frame, const void* viewp
     uint8_t reset = b[447];
     {
       std::lock_guard<std::mutex> l(g_mx);
-      g_constN++; if (reset) g_resetN++;
+      g_constN++; if (reset) { g_resetN++; if (vp == 8) g_reset8++; else g_resetOther++; }
       if (vp < 2) { g_jit[vp][0] = j[0]; g_jit[vp][1] = j[1]; }
       if (vp < 32) g_vpMask |= 1u << vp;
     }
@@ -127,9 +168,9 @@ void SlDetail(int n) { g_detail = n; }
 void SlStats(unsigned frames) {
   std::lock_guard<std::mutex> l(g_mx);
   if (!g_evalN[0] && !g_evalN[1] && !g_evalN[2] && !g_evalN[3] && !g_evalOther && !g_tagN && !g_constN) { Log("SLSTAT no Streamline calls in %u frames", frames); return; }
-  Log("SLSTAT %u frames: evaluate DLSS %u, NRD %u, NIS %u, Reflex %u, other %u, failed %u (last result %d) | tag calls %u | constants %u (reset %u) | viewports seen %#x | jitter vp0 %.3f %.3f vp1 %.3f %.3f",
-      frames, g_evalN[0], g_evalN[1], g_evalN[2], g_evalN[3], g_evalOther, g_evalFail, g_lastEvalResult, g_tagN, g_constN, g_resetN, g_vpMask, g_jit[0][0], g_jit[0][1], g_jit[1][0], g_jit[1][1]);
+  Log("SLSTAT %u frames: evaluate DLSS %u, NRD %u, NIS %u, Reflex %u, other %u, failed %u (last result %d) | tag calls %u | constants %u (reset %u: vp8 %u other %u, first-eye resets cleared %u) | viewports seen %#x | jitter vp0 %.3f %.3f vp1 %.3f %.3f",
+      frames, g_evalN[0], g_evalN[1], g_evalN[2], g_evalN[3], g_evalOther, g_evalFail, g_lastEvalResult, g_tagN, g_constN, g_resetN, g_reset8, g_resetOther, g_resetFixed.exchange(0), g_vpMask, g_jit[0][0], g_jit[0][1], g_jit[1][0], g_jit[1][1]);
   for (int t : {3, 4, 0, 1}) if (g_tagLast[t][0]) Log("SLSTAT   %s", g_tagLast[t]);
-  memset(g_evalN, 0, sizeof g_evalN); g_evalOther = g_evalFail = g_tagN = g_constN = g_resetN = 0; g_vpMask = 0;
+  memset(g_evalN, 0, sizeof g_evalN); g_evalOther = g_evalFail = g_tagN = g_constN = g_resetN = g_reset8 = g_resetOther = 0; g_vpMask = 0;
   for (auto& s : g_tagLast) s[0] = 0;
 }
