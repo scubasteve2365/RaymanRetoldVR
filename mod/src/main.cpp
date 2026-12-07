@@ -966,7 +966,7 @@ static OptFn g_origOpt;
 static std::atomic<int> g_optLog{0};
 // Build 14: DLSS's optimal render width over output width per mode, learned here, used for the game's Dynamic mode.
 static std::atomic<float> g_optRatio[8];
-static std::atomic<int> g_optMode{0};
+static std::atomic<int> g_optMode{0}, g_reqMode{0};  // last mode DLSS was asked about / mode the game's options ask for
 static int __cdecl OptHook(const uint8_t* o, uint8_t* r) {
   int rc = g_origOpt(o, r);
   { const uint32_t* a = (const uint32_t*)(o + 32); const uint32_t* b = (const uint32_t*)(r + 32);
@@ -998,7 +998,15 @@ static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
       int idx = *(int*)(view + 0x4B5E0); uint8_t* blk = view + (int64_t)idx * 0x7570 + 0x35590; int* rr = (int*)(blk + 0x284);
       using GetFn = uint8_t*(__fastcall*)(uint8_t*); uint8_t* o = ((GetFn)(g_base + 0x3BCCD30))(blk); int* orc = o ? (int*)(o + 0x264) : nullptr;
       Log("DLSSFALSE #%d index %d render %dx%d output %dx%d | game upscaler quality %d mode %d | dlss mode %d", n, idx, rr[2] - rr[0], rr[3] - rr[1],
-          orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0, *(int*)(g_base + 0x8469A04), *(int*)(g_base + 0x8469A08), g_optMode.load()); } } }
+          orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0, *(int*)(g_base + 0x8469A04), *(int*)(g_base + 0x8469A08), g_reqMode.load()); } } }
+  // Build 14: the answer is cached with the options (mode, output size, quality) and only asked again when they change,
+  // so one false (a mode switch, a failed eye) kept DLSS off until the next settings change: Steve's Dynamic stretch
+  // and RigB after dlsseyes 0/40. While DLSS per eye is on, a false answer clears the cached mode every 30 calls so the
+  // game asks again (render is full size by then, inside DLSS's range).
+  if (dlss) { uint8_t* cache = *(uint8_t**)((uint8_t*)dlss + 0x20);
+    if (cache) { int m = *(int*)(cache + 0x100); if (m >= 0 && m < 8) g_reqMode = m;
+      static std::atomic<int> s_retry{0};
+      if (!r && g_dlssEyes.load() && (s_retry++ % 30) == 29) { *(int*)(cache + 0x100) = -1; static std::atomic<int> s_rlog{0}; if (s_rlog++ < 20) Log("DLSSRETRY cached DLSS answer was false: asking again"); } } }
   if (!r && g_dlssForce.load()) r = true;
   return r;
 }
@@ -1020,7 +1028,7 @@ static void* __fastcall ScaleHook(void* scaler, float* out) {
     // Dynamic mode moved the eye's render size out of what DLSS takes and DLSS went off (Steve's build 13 run,
     // 19:00 to 19:02:48). Hold the size DLSS asks for at the chosen mode instead (0.5 until DLSS has answered).
     g_scaleSeenX = out[0]; g_scaleSeenY = out[1];
-    const int m = g_optMode.load(); float f = (m >= 0 && m < 8) ? g_optRatio[m].load() : 0.f;
+    const int m = g_reqMode.load(); float f = (m >= 0 && m < 8) ? g_optRatio[m].load() : 0.f;
     if (!(f > 0.2f && f <= 1.f)) f = 0.5f;
     out[0] = f; out[1] = f; return r;
   }
