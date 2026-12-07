@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 13 (2026-12-06)";
+static const char* kBuild = "build 14 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -964,8 +964,13 @@ static std::atomic<int> g_dlssViewN{0}, g_dlssViewTrue{0}, g_dlssViewLog{0}, g_d
 using OptFn = int(__cdecl*)(const uint8_t*, uint8_t*);
 static OptFn g_origOpt;
 static std::atomic<int> g_optLog{0};
+// Build 14: DLSS's optimal render width over output width per mode, learned here, used for the game's Dynamic mode.
+static std::atomic<float> g_optRatio[8];
+static std::atomic<int> g_optMode{0};
 static int __cdecl OptHook(const uint8_t* o, uint8_t* r) {
   int rc = g_origOpt(o, r);
+  { const uint32_t* a = (const uint32_t*)(o + 32); const uint32_t* b = (const uint32_t*)(r + 32);
+    if (rc == 0 && a[0] < 8 && a[1] > 0 && b[0] > 0) { g_optRatio[a[0]] = (float)b[0] / (float)a[1]; g_optMode = (int)a[0]; } }
   if (g_optLog.load() > 0) { g_optLog--; const uint32_t* a = (const uint32_t*)(o + 32); const uint32_t* b = (const uint32_t*)(r + 32);
     Log("DLSSOPT mode %u output %ux%u -> rc %d optimal %ux%u min %ux%u max %ux%u", a[0], a[1], a[2], rc, b[0], b[1], b[3], b[4], b[5], b[6]); }
   return rc;
@@ -986,6 +991,14 @@ static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
     Log("DLSSVIEW view %p index %d result %d | render %d,%d..%d,%d (%dx%d) | output %d,%d..%d,%d (%dx%d)", view, idx, (int)r,
         rr[0], rr[1], rr[2], rr[3], rr[2] - rr[0], rr[3] - rr[1], orc ? orc[0] : 0, orc ? orc[1] : 0, orc ? orc[2] : 0, orc ? orc[3] : 0, orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0);
   }
+  // Build 14: a false answer is logged (6 per false stretch, then every 600) with the rects, so a failure on RigA says why.
+  { static std::atomic<int> s_falseN{0};
+    if (r) s_falseN = 0;
+    else if (view) { int n = s_falseN++; if (n < 6 || n % 600 == 0) {
+      int idx = *(int*)(view + 0x4B5E0); uint8_t* blk = view + (int64_t)idx * 0x7570 + 0x35590; int* rr = (int*)(blk + 0x284);
+      using GetFn = uint8_t*(__fastcall*)(uint8_t*); uint8_t* o = ((GetFn)(g_base + 0x3BCCD30))(blk); int* orc = o ? (int*)(o + 0x264) : nullptr;
+      Log("DLSSFALSE #%d index %d render %dx%d output %dx%d | game upscaler quality %d mode %d | dlss mode %d", n, idx, rr[2] - rr[0], rr[3] - rr[1],
+          orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0, *(int*)(g_base + 0x8469A04), *(int*)(g_base + 0x8469A08), g_optMode.load()); } } }
   if (!r && g_dlssForce.load()) r = true;
   return r;
 }
@@ -999,9 +1012,18 @@ static ScaleFn g_origScale;
 static std::atomic<float> g_rscale{1.f};  // build 11: full size in VR by default; 0 = the game's scale
 static std::atomic<int> g_scaleCalls{0};
 static std::atomic<float> g_scaleSeenX{0.f}, g_scaleSeenY{0.f};
+static std::atomic<int> g_dynFix{1};  // build 14: game's Upscaler mode Dynamic in VR uses DLSS's fixed optimal scale
 static void* __fastcall ScaleHook(void* scaler, float* out) {
   void* r = g_origScale(scaler, out);
   g_scaleCalls++;
+  if (out && g_vrOn.load() && g_dlssEyes.load() && g_dynFix.load() && *(int*)(g_base + 0x8469A08) == 2) {
+    // Dynamic mode moved the eye's render size out of what DLSS takes and DLSS went off (Steve's build 13 run,
+    // 19:00 to 19:02:48). Hold the size DLSS asks for at the chosen mode instead (0.5 until DLSS has answered).
+    g_scaleSeenX = out[0]; g_scaleSeenY = out[1];
+    const int m = g_optMode.load(); float f = (m >= 0 && m < 8) ? g_optRatio[m].load() : 0.f;
+    if (!(f > 0.2f && f <= 1.f)) f = 0.5f;
+    out[0] = f; out[1] = f; return r;
+  }
   if (out) { g_scaleSeenX = out[0]; g_scaleSeenY = out[1]; float f = g_rscale.load();
     // Build 13: while DLSS runs for both eyes (second eye upscaled in the last half second) the game's own scale stays
     // (DLSS brings each eye back to full size); otherwise full size as in build 11 (no upscaler, e.g. FSR or TAA chosen).
@@ -1191,6 +1213,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "dlsseyes") { g_dlssEyes = atoi(arg); SlEyeResetFix(g_dlssEyes.load() ? 1 : 0); Log("CMD DLSS right eye viewport %d (0 = off)", g_dlssEyes.load()); }
   else if (c == "dlssforce") { g_dlssForce = atoi(arg); Log("CMD DLSS view check forced true: %d", g_dlssForce.load()); }
   else if (c == "dlssup") { uintptr_t r = g_dlssUpRet.load(); Log("CMD DLSS upscale calls %d, last return exe+%llX", g_dlssUpN.exchange(0), r ? (unsigned long long)(r - (uintptr_t)g_base) : 0ull); }
+  else if (c == "dynfix") { g_dynFix = atoi(arg); Log("CMD Dynamic upscaler mode uses DLSS's fixed scale %d", (int)g_dynFix); }
   else if (c == "rscale") { g_rscale = (float)atof(arg); Log("CMD render scale %.3f (0 = the game's); scaler calls %d, game asked %.3f x %.3f", (float)g_rscale, g_scaleCalls.exchange(0), (float)g_scaleSeenX, (float)g_scaleSeenY); }
   else if (c == "sllog") { SlDetail(atoi(arg) > 0 ? atoi(arg) : 12); Log("CMD log the next Streamline calls"); }
   else if (c == "freeaspect") { g_freeAspect = atoi(arg); Log("CMD free aspect %d", (int)g_freeAspect); }

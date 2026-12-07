@@ -366,3 +366,16 @@ Steve: DLSS is the top priority (his DLSS menu setting did nothing in VR).
 - **Left eye history reset every frame** (SLSTAT reset 112 of 112 on viewport 8): the game's check at exe+3933F56.. flags a reset for the first eye after the second eye's call (not the rect, not the frame counter: both checked). Fix: the first eye's reset flag takes the second eye's last flag (which follows real resets). After: reset 0, eyes match (`keep\dlss3_crop.png`, horizontal gradient L 5.03 R 5.05; with the per-frame reset 4.61 / 4.64; left only 4.70 / 3.80).
 - **Render scale:** while the second eye's DLSS succeeded in the last 0.5 s, the game's own scale is used (0.588 at its Balanced), else full size (build 11 behaviour, e.g. FSR or TAA chosen in the game).
 - **Numbers (RigB, uncapped):** full size no upscaler 37.3 fps; DLSS both eyes 57.0 fps, 230 evaluates per 115 frames, 0 failed, game speed 0.999 to 1.008; no upscaler at 0.588 (blocky) 70 fps. Stereo: 163 tiles, dy median 0, dx -30..-78 px.
+
+## Steve's build 13 run on RigA (2026-12-06 18:58 to 19:08, buildid 26720422, Pimax Dream Air 72 Hz, RTX 5090, eyes 3760x3264)
+
+Log `riga_20261206_191053`, fpsVR `History_1796583550` (38055 frames, 15228 reprojected, 40%). fpsVR .bin floats GPU avg, GPU max, CPU avg, CPU max (ms); joined to the log by wall clock (scratchpad fpsjoin.py). Game settings all low, upscaler quality 1; DLSS output 3384x2938, render 1918x1665 per eye (about half width: the game's lowest choice is not Ultra Performance).
+| Stretch | fps (TICK) | fpsVR GPU avg | fpsVR CPU avg | SteamVR rate |
+|---|---|---|---|---|
+| Menus 18:59:10 to :34, 19:07:02 to :18 | 72 | 5 to 6 | 1 | 72 |
+| Upscaler mode Dynamic, 19:00:05 to 19:02:48 | 40 to 45 | 7.5 to 10 (max 35) | 1 | 36 |
+| DLSS, steady play 19:03:54 to 19:06:58 | 63 to 66 | 13 to 16.5 | 3 to 7 | 72, now and then 36 |
+| DLSS, other stretches (19:02:50 to 19:03:50, 19:07:30 on) | 45 to 57 | 8 or 15 alternating | 1 or 5 | flips 72 / 36 |
+- **Dynamic mode turns DLSS off:** view check `exe+3933150` true 0 of every call from 19:00:13 to 19:02:44 (DLSSSTAT), no Streamline calls, fallback full size. Back at mode 1 (19:02:48). Cause not seen yet (rects not logged in that run). Build 14: in Dynamic mode in VR the eye scale is held at DLSS's optimal ratio for the asked mode (`dynfix`, default 1), and every false answer logs `DLSSFALSE` with the rects.
+- **The spiky fpsVR pattern** is SteamVR's throttling: begin to picture ready 14.2 to 15.3 ms against 13.89 ms, so SteamVR drops to 36 Hz for a few seconds and tries 72 again (XRSTAT "now 36" switches). Pace wait about 1.9 ms per frame in steady play (250 ms per 2 s).
+- fpsVR's GPU figure includes the mod queue's fence wait on the game's GPU work, so it is an upper bound, but with CPU at 3 to 7 ms and Steve's 60% SteamVR scale already in, the frame is GPU bound and not pixel bound. Next: GPU breakdown on RigB at his eye size and quality (suspects: per-eye UI target at full size, post chain and DLSS output at full size).
