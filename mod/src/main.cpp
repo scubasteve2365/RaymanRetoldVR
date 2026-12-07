@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 14 (2026-12-06)";
+static const char* kBuild = "build 15 (2026-12-06)";
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -629,7 +629,29 @@ static void EffectsOff() {
       *mb, *ca, *bl, *ao);
   *mb = 0; *ca = 0; *bl = 0; *ao = 0;
 }
+// Build 15: every engine setting's global (re\settings_globals.txt), logged once and then on change, so a RigA run
+// shows exactly which graphics settings Steve has and RigB can be set to match.
+#include "settings_table.inc"
+static void LogAllSettings() {
+  if (!g_base) return;
+  constexpr int N = (int)(sizeof kSettings / sizeof kSettings[0]);
+  static uint32_t last[N]; static bool have;
+  std::string line; int changed = 0;
+  for (int i = 0; i < N; i++) {
+    uint32_t v = *(uint32_t*)(g_base + kSettings[i].rva);
+    if (have && v == last[i]) continue;
+    char b[160]; float f; memcpy(&f, &v, 4);
+    snprintf(b, sizeof b, "%s%s=%u/%.3g", line.empty() ? "" : " | ", kSettings[i].name, v, f);
+    if (have) { char o[64]; snprintf(o, sizeof o, " (was %u)", last[i]); strncat(b, o, sizeof b - strlen(b) - 1); }
+    line += b; last[i] = v; changed++;
+    if (line.size() > 900) { Log("SETALL %s", line.c_str()); line.clear(); }
+  }
+  if (!line.empty()) Log("SETALL %s", line.c_str());
+  if (!have) Log("SETALL %d settings logged (value as dword / float; bytes show in the low 8 bits)", N);
+  have = true; (void)changed;
+}
 static void LogGameSettingsIfChanged() {
+  LogAllSettings();
   if (!g_base) return;
   static int32_t last[12]; static bool have;
   const uint32_t rv[12] = {0x8469A04, 0x8469A08, 0x8CAE4B8, 0x8A81B81, 0x8452850, 0x848AFF9, 0x8CA6899, 0x8CA69C0, 0x8455FC8, 0x8455F90, 0x8CA6B80, 0x836223C};
