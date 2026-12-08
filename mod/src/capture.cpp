@@ -22,7 +22,7 @@
 #include "hud.h"
 
 extern void Log(const char* fmt, ...);
-int AltMode(); int AltCurEye(); int AltDrawEye();
+int AltMode(); bool EyePairCams(float cams[2][16]); bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16]); int AltCurEye(); int AltDrawEye();
 
 static ID3D12Device* g_device;
 static std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
@@ -181,7 +181,9 @@ static void AfterCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* src, ID3D
   }
   if (g_eyesOn.load() && strcmp(kind, "resource") == 0 && src) {
     D3D12_RESOURCE_DESC sd = src->GetDesc();
-    if (sd.Width == d.Width && sd.Height == d.Height) { int e = g_eyeThisFrame.load(); EyeCopy(list, dst, d); HudNoteEye(src, e); }
+    // Depth-family formats are never the eye picture (2026-12-08 18:30: a 4208x3652 R32G8X24 copy at VR start became the eye texture format).
+    auto depthFmt = [](DXGI_FORMAT f) { return (f >= 19 && f <= 22) || (f >= 39 && f <= 41) || (f >= 44 && f <= 47) || f == 55; };
+    if (sd.Width == d.Width && sd.Height == d.Height && !depthFmt(d.Format) && !depthFmt(sd.Format)) { int e = g_eyeThisFrame.load(); EyeCopy(list, dst, d); HudNoteEye(src, e); }
   }
   bool eyeGrab = false;
   std::wstring eyePath;
@@ -222,6 +224,8 @@ static void STDMETHODCALLTYPE HookCopyRegion(ID3D12GraphicsCommandList* l, const
   if (dst && src && dst->Type == D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX && dst->SubresourceIndex == 0)
     AfterCopy(l, src->pResource, dst->pResource, "region");
 }
+// The mod's own copies (Rebuilt Stereo) go around the hook, so they are never taken for the game's eye copy.
+void CaptureRawCopy(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src) { if (g_origCopyResource) g_origCopyResource(l, dst, src); else l->CopyResource(dst, src); }
 static void STDMETHODCALLTYPE HookCopyResource(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src) {
   g_origCopyResource(l, dst, src);
   AfterCopy(l, src, dst, "resource");
@@ -528,6 +532,10 @@ static bool MonoCopy(IDXGISwapChain* chain) {
   g_origCopyResource(g_mList, g_eyeTex[e], bb);
   for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
   g_mList->ResourceBarrier(2, b);
+  if (AltMode() == 2) {  // Rebuilt Stereo: the other eye rebuilt for this tick from both eyes' last pictures and depth
+    float cams[2][16];
+    if (EyePairCams(cams)) RbRecord(g_mList, s, e, g_eyeTex, cams);
+  }
   if (g_eyeArmed.load() > 0) {  // lab grab (snapshot): both eyes as submitted this tick, drawn and held
     g_eyeArmed = 0;
     for (int k = 0; k < 2; k++) GrabRecord(g_mList, g_eyeTex[k], D3D12_RESOURCE_STATE_COPY_SOURCE, g_eyeName + L"_" + std::to_wstring(k) + L".bmp");

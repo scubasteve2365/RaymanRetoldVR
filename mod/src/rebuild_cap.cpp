@@ -18,7 +18,9 @@
 #include <algorithm>
 
 extern void Log(const char* fmt, ...);
+void CaptureRawCopy(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src);
 int AltMode();
+void RbMvFixAtDlss(ID3D12GraphicsCommandList* l, int eye, const uint8_t* c, ID3D12Resource* gameMv, uint32_t gameState, bool oneEye);
 
 struct RbTagged { ID3D12Resource* res = nullptr; uint32_t state = 0; uint32_t ext[4] = {}; };
 static RbTagged g_rbTag[5];                 // by Streamline buffer type: 0 depth, 1 motion, 3 input colour, 4 output colour
@@ -100,13 +102,14 @@ void RbAtEval(void* cmd) {
   tr(b[n++], g_rbDepth[eye], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   tr(b[n++], g_rbMv[eye], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   list->ResourceBarrier(n, b);
-  list->CopyResource(g_rbDepth[eye], dt.res);
-  list->CopyResource(g_rbMv[eye], mt.res);
+  CaptureRawCopy(list, g_rbDepth[eye], dt.res);
+  CaptureRawCopy(list, g_rbMv[eye], mt.res);
   for (int i = 0; i < n; i++) std::swap(b[i].Transition.StateBefore, b[i].Transition.StateAfter);
   list->ResourceBarrier(n, b);
   if (g_rbConstHave[eye]) memcpy(g_rbConst[eye], g_rbConstNow[eye], 452);
   g_rbValid[eye] = true;
   g_rbCopyN[eye]++;
+  if (g_rbConstHave[eye]) RbMvFixAtDlss(list, eye, g_rbConstNow[eye], mt.res, mt.state, AltMode() >= 1);
   RbDumpAtDlss(eye, list);
 }
 

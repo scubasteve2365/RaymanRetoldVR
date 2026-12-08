@@ -1,0 +1,405 @@
+// Rayman Legends Retold VR. Copyright (c) 2026 scubasteve2365. MIT licence.
+//
+// Rebuilt Stereo steps 4 to 8: the eye not drawn this tick is rebuilt on the GPU from the drawn eye (this tick) and its
+// own last drawn picture (the held picture, last tick), each with its depth and camera.
+// Ported from Wo Long VR's rebuild_gpu.inc (same author, MIT, WoLongVR commit 843ae13), itself after Rift Apart VR's
+// rebuild (same author, MIT). Splat: every depth texel of a picture is placed in the world with the camera it was drawn
+// with and seen from the target eye's camera (nearest wins: reversed Z, the larger value). Resolve2: for each output pixel
+// the depth guesses around it are checked against the picture they would fetch from, the held picture first.
+#include <windows.h>
+#include <d3d12.h>
+#include <atomic>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+extern void Log(const char* fmt, ...);
+void CaptureRawCopy(ID3D12GraphicsCommandList* l, ID3D12Resource* dst, ID3D12Resource* src);
+extern ID3D12Resource* g_rbDepth[2];
+extern ID3D12Resource* g_rbMv[2];
+extern bool g_rbValid[2];
+extern uint32_t g_rbW, g_rbH;
+extern uint8_t g_rbConst[2][452];
+ID3D12Resource* RbTexture(ID3D12Device* dev, UINT w, UINT h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS fl, D3D12_RESOURCE_STATES st);
+void RbBarrier(ID3D12GraphicsCommandList* l, ID3D12Resource* r, uint32_t from, uint32_t to);
+
+static const char kRbHlsl[] =
+"cbuffer C : register(b0) {\n"
+"    row_major float4x4 srcInv; row_major float4x4 dstVP; row_major float4x4 dstInv; row_major float4x4 srcVP;\n"
+"    row_major float4x4 heldInv; row_major float4x4 heldVP; row_major float4x4 srcPrev; row_major float4x4 heldPrev;\n"
+"    uint2 ds; uint2 os; uint own; float nearer; uint filt; uint edge;\n"
+"    float moveThr; float lumThr; float2 srcJit; float2 heldJit; float jitSign; float viz;\n"
+"    uint gapR; uint skySel; float2 mvScale;\n"
+"};\n"
+"Texture2D<float4> srcColor : register(t0);\n"
+"Texture2D<float> srcDepth : register(t1);\n"
+"Texture2D<float4> heldColor : register(t2);\n"
+"Texture2D<float> heldDepth : register(t3);\n"
+"Texture2D<float2> srcMv : register(t4);\n"
+"Texture2D<float2> heldMv : register(t5);\n"
+"RWTexture2D<uint> map : register(u0);\n"
+"RWTexture2D<float4> outColor : register(u1);\n"
+"RWTexture2D<uint> ownMap : register(u2);\n"
+"SamplerState lin : register(s0);\n"
+"// How far a texel moved by itself since the engine's last frame (uv): where its camera alone would put it before, against\n"
+"// where the game's motion vector says it was. Rayman's vectors are in clip units: uv change = mv x mvScale.\n"
+"float ObjMove(float2 uv, float d, float4x4 inv, float4x4 prevVP, float2 mv) {\n"
+"    float2 n = uv * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, d, 1), inv); w /= w.w;\n"
+"    float4 c = mul(w, prevVP);\n"
+"    float2 pc = float2(c.x / c.w * 0.5 + 0.5, -c.y / c.w * 0.5 + 0.5);\n"
+"    return length(pc - (uv - mv * mvScale));\n"
+"}\n"
+"// Catmull-Rom, 5 taps (the 9 without the corners), kept inside the 2x2 texels around it so it cannot ring (Wo Long build 88).\n"
+"float4 FetchF(Texture2D<float4> t, float2 uv, uint fm) {\n"
+"    if (fm == 2) return t[min(int2(uv * float2(os)), int2(os) - 1)];\n"
+"    if (!fm) return t.SampleLevel(lin, uv, 0);\n"
+"    float2 sz = float2(os), sp = uv * sz, t1 = floor(sp - 0.5) + 0.5, f = sp - t1;\n"
+"    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+"    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
+"    float2 w12 = w1 + w2, o12 = w2 / w12;\n"
+"    float2 p0 = (t1 - 1) / sz, p3 = (t1 + 2) / sz, p12 = (t1 + o12) / sz;\n"
+"    float wc = w12.x * w12.y, wu = w12.x * w0.y, wd = w12.x * w3.y, wl = w0.x * w12.y, wr = w3.x * w12.y;\n"
+"    float4 r = (t.SampleLevel(lin, p12, 0) * wc + t.SampleLevel(lin, float2(p12.x, p0.y), 0) * wu + t.SampleLevel(lin, float2(p12.x, p3.y), 0) * wd\n"
+"           + t.SampleLevel(lin, float2(p0.x, p12.y), 0) * wl + t.SampleLevel(lin, float2(p3.x, p12.y), 0) * wr) / (wc + wu + wd + wl + wr);\n"
+"    int2 b = clamp(int2(t1 - 0.5), int2(0, 0), int2(os) - 2);\n"
+"    float4 a0 = t[b], a1 = t[b + int2(1, 0)], a2 = t[b + int2(0, 1)], a3 = t[b + int2(1, 1)];\n"
+"    return clamp(r, min(min(a0, a1), min(a2, a3)), max(max(a0, a1), max(a2, a3)));\n"
+"}\n"
+"float4 Fetch(Texture2D<float4> t, float2 uv) { return FetchF(t, uv, filt); }\n"
+"float4 FetchSky(Texture2D<float4> t, float2 uv) { uint m = skySel & 3; return FetchF(t, uv, m ? m : filt); }\n"
+"[numthreads(16, 16, 1)] void Clear(uint2 id : SV_DispatchThreadID) { if (all(id < ds)) { map[id] = 0; ownMap[id] = 0; } }\n"
+"[numthreads(16, 16, 1)] void SplatOwn(uint2 id : SV_DispatchThreadID) {\n"
+"    if (!own || any(id >= ds)) return;\n"
+"    float d = heldDepth[id];\n"
+"    if (d <= 0) return;\n"
+"    float2 n = (float2(id) + 0.5 + heldJit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, d, 1), heldInv); w /= w.w;\n"
+"    float4 c = mul(w, dstVP);\n"
+"    if (c.w <= 0) return;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
+"    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
+"    uint v = asuint(q.z) & ~1u;\n"
+"    if (own >= 3 && ObjMove((float2(id) + 0.5 + heldJit * jitSign) / float2(ds), d, heldInv, heldPrev, heldMv[id]) > moveThr) v |= 1;\n"
+"    InterlockedMax(ownMap[uint2(p)], v);\n"
+"}\n"
+"[numthreads(16, 16, 1)] void Splat(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= ds)) return;\n"
+"    float d = srcDepth[id];\n"
+"    if (d <= 0) return;\n"
+"    float2 n = (float2(id) + 0.5 + srcJit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
+"    float4 w = mul(float4(n, d, 1), srcInv); w /= w.w;\n"
+"    float4 c = mul(w, dstVP);\n"
+"    if (c.w <= 0) return;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
+"    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
+"    uint v = asuint(q.z) & ~1u;\n"
+"    if (own >= 3 && ObjMove((float2(id) + 0.5 + srcJit * jitSign) / float2(ds), d, srcInv, srcPrev, srcMv[id]) > moveThr) v |= 1;\n"
+"    InterlockedMax(map[uint2(p)], v);\n"
+"}\n"
+"// One depth guess d (or the sky) for the output pixel on ray n, looked up in the held picture (fromOwn) or the drawn eye's.\n"
+"// Returns how far that picture's depth is from the guess where it lands (smaller is better), 1e9 when it shows something\n"
+"// else there or the spot is outside it. s: where to fetch the colour.\n"
+"float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {\n"
+"    s = 0;\n"
+"    float4 w = mul(float4(n, sky ? 1e-7 : d, 1), dstInv); w /= w.w;\n"
+"    float4 c = fromOwn ? mul(w, heldVP) : mul(w, srcVP);\n"
+"    if (c.w <= 0) return 1e9;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    s = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5);\n"
+"    if (s.x < 0 || s.x > 1 || s.y < 0 || s.y > 1) return 1e9;\n"
+"    float2 j = fromOwn ? heldJit : srcJit;\n"
+"    int2 st = clamp(int2(s * float2(ds) - j * jitSign), int2(0, 0), int2(ds) - 1);\n"
+"    float sd = 0;\n"
+"    if (fromOwn) sd = heldDepth[st]; else sd = srcDepth[st];\n"
+"    if (sky) return sd <= 0 ? 1.0 : 1e9;\n"
+"    if (sd > q.z * nearer || sd * nearer * nearer < q.z) return 1e9;  // reversed Z: larger is nearer\n"
+"    return abs(sd - q.z) / max(q.z, 1e-7);\n"
+"}\n"
+"[numthreads(16, 16, 1)] void Resolve2(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= os)) return;\n"
+"    float2 uv = (float2(id) + 0.5) / float2(os);\n"
+"    float2 n = uv * 2 - 1; n.y = -n.y;\n"
+"    int2 m = int2(uv * float2(ds));\n"
+"    int2 b = int2(floor(uv * float2(ds) - 0.5));\n"
+"    float eo = 1e9, ed = 1e9; float2 so = 0, sdr = 0, s = 0; uint ko = 0, kd = 0;\n"
+"    [unroll] for (int k = 0; k < 4; k++) {\n"
+"        int2 t = clamp(b + int2(k & 1, k >> 1), int2(0, 0), int2(ds) - 1);\n"
+"        uint a = own ? ownMap[t] : 0;\n"
+"        if (a) { float e = Try2(true, n, asfloat(a & ~1u), false, s); if (e < eo) { eo = e; so = s; ko = a; } }\n"
+"        uint c = map[t];\n"
+"        if (c) { float e2 = Try2(false, n, asfloat(c & ~1u), false, s); if (e2 < ed) { ed = e2; sdr = s; kd = c; } }\n"
+"    }\n"
+"    bool ownOk = eo < 1e8, drawnOk = ed < 1e8;\n"
+"    float od = asfloat(ko & ~1u), cd = asfloat(kd & ~1u);\n"
+"    // The drawn eye where the held picture has nothing valid, where it sees something clearly nearer (moved in front since),\n"
+"    // and for things that move by themselves (own 3).\n"
+"    bool takeDrawn = drawnOk && (!ownOk || cd > od * nearer || (own >= 3 && ((ko & 1) || ((kd & 1) && cd >= od * 0.97))));\n"
+"    if (takeDrawn) { outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }\n"
+"    if (ownOk) { outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }\n"
+"    // sky (no depth, so never in a map): valid only where the source picture shows sky there too\n"
+"    if ((skySel & 4) && Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }\n"
+"    if (own && Try2(true, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0, 0.4, 0, 1) : FetchSky(heldColor, s); return; }\n"
+"    if (Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }\n"
+"    // Seen by neither picture. Walk out in 8 directions to the first texel with a valid guess of its own (or valid sky).\n"
+"    // Of those, leave out the nearest thing (the outline that uncovered this spot) and take the closest of the rest:\n"
+"    // its colour is stretched over the gap.\n"
+"    float hk[8] = {0, 0, 0, 0, 0, 0, 0, 0}; float hr[8] = {0, 0, 0, 0, 0, 0, 0, 0}; bool ho[8] = {false, false, false, false, false, false, false, false};\n"
+"    float2 hs[8] = {float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0), float2(0, 0)};\n"
+"    float kn = 0;\n"
+"    [loop] for (int i = 0; i < 8; i++) {\n"
+"        int2 dir = int2(i == 0 || i == 1 || i == 7 ? 1 : i == 3 || i == 4 || i == 5 ? -1 : 0, i == 1 || i == 2 || i == 3 ? 1 : i == 5 || i == 6 || i == 7 ? -1 : 0);\n"
+"        [loop] for (int r = 1; r <= (int)gapR; r += (r < 8 ? 1 : r < 32 ? 2 : 4)) {\n"
+"            int2 t2 = m + dir * r;\n"
+"            if (t2.x < 0 || t2.y < 0 || t2.x >= (int)ds.x || t2.y >= (int)ds.y) break;\n"
+"            float2 nt = (float2(t2) + 0.5) / float2(ds) * 2 - 1; nt.y = -nt.y;\n"
+"            uint a2 = own ? ownMap[t2] : 0; uint c2 = map[t2];\n"
+"            bool hit = false;\n"
+"            if (a2 && Try2(true, nt, asfloat(a2 & ~1u), false, s) < 1e8) { hit = true; ho[i] = true; hk[i] = asfloat(a2 & ~1u); }\n"
+"            else if (c2 && Try2(false, nt, asfloat(c2 & ~1u), false, s) < 1e8) { hit = true; hk[i] = asfloat(c2 & ~1u); }\n"
+"            else if (!a2 && !c2) {\n"
+"                if (own && Try2(true, nt, 0, true, s) < 1e8) { hit = true; ho[i] = true; }\n"
+"                else if (Try2(false, nt, 0, true, s) < 1e8) hit = true;\n"
+"            }\n"
+"            if (hit) { hs[i] = s; hr[i] = r * ((dir.x != 0 && dir.y != 0) ? 1.414 : 1.0); kn = max(kn, hk[i]); break; }\n"
+"        }\n"
+"    }\n"
+"    int pick = -1; float pr = 1e9;\n"
+"    [loop] for (int i2 = 0; i2 < 8; i2++) if (hr[i2] > 0 && hk[i2] * nearer < kn && hr[i2] < pr) { pr = hr[i2]; pick = i2; }\n"
+"    if (pick < 0) { [loop] for (int i3 = 0; i3 < 8; i3++) if (hr[i3] > 0 && hr[i3] < pr) { pr = hr[i3]; pick = i3; } }\n"
+"    if (pick >= 0) { outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : (ho[pick] ? Fetch(heldColor, hs[pick]) : Fetch(srcColor, hs[pick])); return; }\n"
+"    // last resort (nothing valid within reach): the held picture turned to this view\n"
+"    float4 w9 = mul(float4(n, 1e-7, 1), dstInv); w9 /= w9.w;\n"
+"    float4 c9 = own ? mul(w9, heldVP) : mul(w9, srcVP);\n"
+"    float2 s9 = saturate(float2(c9.x / c9.w * 0.5 + 0.5, -c9.y / c9.w * 0.5 + 0.5));\n"
+"    outColor[id] = viz > 0 ? float4(1, 0, 1, 1) : (own ? Fetch(heldColor, s9) : Fetch(srcColor, s9));\n"
+"}\n";
+
+struct RbConst {
+  float srcInv[16], dstVP[16], dstInv[16], srcVP[16], heldInv[16], heldVP[16], srcPrev[16], heldPrev[16];
+  uint32_t ds[2], os[2]; uint32_t own; float nearer; uint32_t filt, edge;
+  float moveThr, lumThr, srcJit[2], heldJit[2], jitSign, viz;
+  uint32_t gapR, skySel; float mvScale[2];
+};
+static_assert(sizeof(RbConst) <= 768, "constants");
+
+// Settings (lab commands in main.cpp: rbown, rbnear, rbfilt, rbviz, rbgap, rbjit, rbmove, rbsky).
+std::atomic<int> g_rbOwn{1};            // 0 drawn eye only (step 4), 1 held picture first (step 5), 3 + moving things (steps 6, 7)
+std::atomic<float> g_rbNearer{1.07f};    // reversed Z ratio counted as clearly nearer
+std::atomic<int> g_rbFilt{3};            // 0 bilinear, 1 9-tap Catmull-Rom, 2 nearest, 3 5-tap Catmull-Rom
+std::atomic<int> g_rbViz{0};             // 1: colours by source (green held, red drawn, blue gap fill, magenta last resort)
+std::atomic<float> g_rbGapNear{2.0f};    // game units: the nearest thing whose stereo band the gap walk must cross
+std::atomic<int> g_rbGapMax{192};
+std::atomic<float> g_rbJitSign{1.f};
+std::atomic<float> g_rbMoveThr{0.0015f};
+std::atomic<int> g_rbSky{2};
+std::atomic<int> g_rbFwdSign{1};         // view z = fwdSign x camera row 2 (set from RBCAM: Streamline fwd against the mod's row 2)
+
+static ID3D12Device* g_dev;
+static ID3D12RootSignature* g_root;
+static ID3D12PipelineState *g_psoClear, *g_psoSplat, *g_psoSplatOwn, *g_psoResolve;
+static ID3D12DescriptorHeap* g_heap; static UINT g_inc;
+static ID3D12Resource* g_cb; static uint8_t* g_cbMem;
+static ID3D12Resource *g_map, *g_ownMap, *g_out, *g_held[2];
+static bool g_failed;
+static float g_heldVP[2][16], g_heldCam[2][16]; static bool g_heldOk[2];
+static float g_heldJit[2][2];
+static std::atomic<uint64_t> c_rebuilds{0}, c_skipped{0};
+static std::atomic<bool> g_lastOk{false};
+
+static bool Inv(const float* m, float* o) {  // 4x4 inverse (general)
+  float inv[16];
+  inv[0] = m[5]*m[10]*m[15]-m[5]*m[11]*m[14]-m[9]*m[6]*m[15]+m[9]*m[7]*m[14]+m[13]*m[6]*m[11]-m[13]*m[7]*m[10];
+  inv[4] = -m[4]*m[10]*m[15]+m[4]*m[11]*m[14]+m[8]*m[6]*m[15]-m[8]*m[7]*m[14]-m[12]*m[6]*m[11]+m[12]*m[7]*m[10];
+  inv[8] = m[4]*m[9]*m[15]-m[4]*m[11]*m[13]-m[8]*m[5]*m[15]+m[8]*m[7]*m[13]+m[12]*m[5]*m[11]-m[12]*m[7]*m[9];
+  inv[12] = -m[4]*m[9]*m[14]+m[4]*m[10]*m[13]+m[8]*m[5]*m[14]-m[8]*m[6]*m[13]-m[12]*m[5]*m[10]+m[12]*m[6]*m[9];
+  inv[1] = -m[1]*m[10]*m[15]+m[1]*m[11]*m[14]+m[9]*m[2]*m[15]-m[9]*m[3]*m[14]-m[13]*m[2]*m[11]+m[13]*m[3]*m[10];
+  inv[5] = m[0]*m[10]*m[15]-m[0]*m[11]*m[14]-m[8]*m[2]*m[15]+m[8]*m[3]*m[14]+m[12]*m[2]*m[11]-m[12]*m[3]*m[10];
+  inv[9] = -m[0]*m[9]*m[15]+m[0]*m[11]*m[13]+m[8]*m[1]*m[15]-m[8]*m[3]*m[13]-m[12]*m[1]*m[11]+m[12]*m[3]*m[9];
+  inv[13] = m[0]*m[9]*m[14]-m[0]*m[10]*m[13]-m[8]*m[1]*m[14]+m[8]*m[2]*m[13]+m[12]*m[1]*m[10]-m[12]*m[2]*m[9];
+  inv[2] = m[1]*m[6]*m[15]-m[1]*m[7]*m[14]-m[5]*m[2]*m[15]+m[5]*m[3]*m[14]+m[13]*m[2]*m[7]-m[13]*m[3]*m[6];
+  inv[6] = -m[0]*m[6]*m[15]+m[0]*m[7]*m[14]+m[4]*m[2]*m[15]-m[4]*m[3]*m[14]-m[12]*m[2]*m[7]+m[12]*m[3]*m[6];
+  inv[10] = m[0]*m[5]*m[15]-m[0]*m[7]*m[13]-m[4]*m[1]*m[15]+m[4]*m[3]*m[13]+m[12]*m[1]*m[7]-m[12]*m[3]*m[5];
+  inv[14] = -m[0]*m[5]*m[14]+m[0]*m[6]*m[13]+m[4]*m[1]*m[14]-m[4]*m[2]*m[13]-m[12]*m[1]*m[6]+m[12]*m[2]*m[5];
+  inv[3] = -m[1]*m[6]*m[11]+m[1]*m[7]*m[10]+m[5]*m[2]*m[11]-m[5]*m[3]*m[10]-m[9]*m[2]*m[7]+m[9]*m[3]*m[6];
+  inv[7] = m[0]*m[6]*m[11]-m[0]*m[7]*m[10]-m[4]*m[2]*m[11]+m[4]*m[3]*m[10]+m[8]*m[2]*m[7]-m[8]*m[3]*m[6];
+  inv[11] = -m[0]*m[5]*m[11]+m[0]*m[7]*m[9]+m[4]*m[1]*m[11]-m[4]*m[3]*m[9]-m[8]*m[1]*m[7]+m[8]*m[3]*m[5];
+  inv[15] = m[0]*m[5]*m[10]-m[0]*m[6]*m[9]-m[4]*m[1]*m[10]+m[4]*m[2]*m[9]+m[8]*m[1]*m[6]-m[8]*m[2]*m[5];
+  float det = m[0]*inv[0]+m[1]*inv[4]+m[2]*inv[8]+m[3]*inv[12];
+  if (std::fabs(det) < 1e-30f) return false;
+  for (int i = 0; i < 16; i++) o[i] = inv[i] / det;
+  return true;
+}
+// World-to-clip (row vectors) from a camera-to-world (rows right, up, row 2, position) and the eye's view-to-clip.
+static void MakeVP(const float* cam, const float* v2c, float* vp) {
+  const float s = (float)g_rbFwdSign.load();
+  const float* R = cam; const float* U = cam + 4; float F[3] = {cam[8] * s, cam[9] * s, cam[10] * s}; const float* P = cam + 12;
+  float w2v[16] = {R[0], U[0], F[0], 0, R[1], U[1], F[1], 0, R[2], U[2], F[2], 0,
+                   -(P[0] * R[0] + P[1] * R[1] + P[2] * R[2]), -(P[0] * U[0] + P[1] * U[1] + P[2] * U[2]), -(P[0] * F[0] + P[1] * F[1] + P[2] * F[2]), 1};
+  for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { float a = 0; for (int k = 0; k < 4; k++) a += w2v[r * 4 + k] * v2c[k * 4 + c]; vp[r * 4 + c] = a; }
+}
+typedef HRESULT(WINAPI* D3DCompileFn)(LPCVOID, SIZE_T, LPCSTR, const void*, void*, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+static bool InitGpu(ID3D12Device* dev) {
+  if (g_root) return true;
+  if (g_failed || !dev) return false;
+  g_failed = true;  // until everything below worked
+  HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
+  auto compile = dc ? (D3DCompileFn)GetProcAddress(dc, "D3DCompile") : nullptr;
+  if (!compile) { Log("REBUILD d3dcompiler_47.dll missing"); return false; }
+  const char* names[4] = {"Clear", "Splat", "SplatOwn", "Resolve2"};
+  ID3DBlob* cs[4] = {};
+  for (int i = 0; i < 4; i++) {
+    ID3DBlob* err = nullptr;
+    if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
+      Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
+  }
+  D3D12_DESCRIPTOR_RANGE r[2] = {};
+  r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 6; r[0].OffsetInDescriptorsFromTableStart = 0;
+  r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 3; r[1].OffsetInDescriptorsFromTableStart = 6;
+  D3D12_ROOT_PARAMETER p[2] = {};
+  p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 2; p[1].DescriptorTable.pDescriptorRanges = r;
+  p[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_STATIC_SAMPLER_DESC s{}; s.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR; s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+  s.MaxLOD = D3D12_FLOAT32_MAX; s.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  D3D12_ROOT_SIGNATURE_DESC rd{}; rd.NumParameters = 2; rd.pParameters = p; rd.NumStaticSamplers = 1; rd.pStaticSamplers = &s;
+  ID3DBlob *sig = nullptr, *err = nullptr;
+  auto ser = (HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**))GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
+  if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) { Log("REBUILD root signature failed"); return false; }
+  if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void**)&g_root))) return false;
+  ID3D12PipelineState** pso[4] = {&g_psoClear, &g_psoSplat, &g_psoSplatOwn, &g_psoResolve};
+  for (int i = 0; i < 4; i++) {
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_root; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
+    if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_root = nullptr; return false; }
+  }
+  D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 12 * 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+  if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_heap))) { g_root = nullptr; return false; }
+  g_inc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+  D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
+  D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 768 * 4; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+  bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_cb))) { g_root = nullptr; return false; }
+  D3D12_RANGE none{0, 0}; g_cb->Map(0, &none, (void**)&g_cbMem);
+  g_dev = dev; g_failed = false;
+  Log("REBUILD compute ready (clear, splat, splat held, resolve)");
+  return true;
+}
+static uint32_t GapReach(const float* camA, const float* camB, const float* v2c) {
+  float dx = camA[12] - camB[12], dy = camA[13] - camB[13], dz = camA[14] - camB[14];
+  float base = sqrtf(dx * dx + dy * dy + dz * dz), fpx = v2c[0] * g_rbW * 0.5f;
+  int r = (int)(fpx * base / std::max(g_rbGapNear.load(), 0.01f) * 1.25f) + 4;
+  return (uint32_t)std::max(8, std::min(r, g_rbGapMax.load()));
+}
+
+bool RbRebuiltOk() { return g_lastOk.load(); }
+// Called from the mono eye copy at Present (alternate eye, Rebuilt Stereo), on its own command list, after the drawn eye
+// `e` was copied into eye[e] (state COPY_SOURCE). Rebuilds eye[1 - e] for this tick's cameras `cams` (camera-to-world).
+// `slot` 0..2: the caller's ring slot, free on the GPU (its fence was waited for).
+bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16]) {
+  g_lastOk = false;
+  int o = 1 - e;
+  if (!eye[0] || !eye[1] || !g_rbValid[e] || !g_rbDepth[e]) { c_skipped++; return false; }
+  ID3D12Device* dev = nullptr;
+  if (FAILED(eye[e]->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
+  bool ok = InitGpu(dev);
+  D3D12_RESOURCE_DESC cd = eye[e]->GetDesc();
+  if (ok && (!g_out || g_out->GetDesc().Width != cd.Width || g_out->GetDesc().Height != cd.Height || !g_map || g_map->GetDesc().Width != g_rbW || g_map->GetDesc().Height != g_rbH)) {
+    g_out = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (int k = 0; k < 2; k++) { g_held[k] = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); g_heldOk[k] = false; }
+    g_map = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    g_ownMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    Log("REBUILD output %llux%u format %u, depth map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
+  }
+  dev->Release();
+  if (!ok || !g_out || !g_map || !g_ownMap || !g_held[0] || !g_held[1]) { c_skipped++; return false; }
+  // The drawn eye's picture becomes its held picture (source now, held for the rebuild of this eye next tick).
+  RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  CaptureRawCopy(l, g_held[e], eye[e]);
+  RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  const float* v2c = (const float*)(g_rbConst[e] + 32);
+  const float* jit = (const float*)(g_rbConst[e] + 352);
+  const float* mvs = (const float*)(g_rbConst[e] + 360);
+  RbConst k{};
+  float srcVP[16], dstVP[16]; MakeVP(cams[e], v2c, srcVP); MakeVP(cams[o], v2c, dstVP);
+  // The engine's last frame before this one drew the other eye: its camera is what the game's motion vectors start from.
+  if (g_heldOk[o]) memcpy(k.srcPrev, g_heldVP[o], 64); else memcpy(k.srcPrev, srcVP, 64);
+  if (g_heldOk[e]) memcpy(k.heldPrev, g_heldVP[e], 64); else memcpy(k.heldPrev, dstVP, 64);
+  if (!Inv(srcVP, k.srcInv) || !Inv(dstVP, k.dstInv)) { c_skipped++; return false; }
+  memcpy(k.srcVP, srcVP, 64); memcpy(k.dstVP, dstVP, 64);
+  bool own = g_rbOwn.load() > 0 && g_heldOk[o] && g_rbValid[o] && g_rbDepth[o] && Inv(g_heldVP[o], k.heldInv);
+  if (own) memcpy(k.heldVP, g_heldVP[o], 64);
+  k.own = own ? (uint32_t)g_rbOwn.load() : 0;
+  k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
+  k.nearer = g_rbNearer; k.filt = (uint32_t)g_rbFilt.load(); k.edge = 0; k.moveThr = g_rbMoveThr; k.lumThr = 0.35f;
+  k.srcJit[0] = jit[0]; k.srcJit[1] = jit[1]; k.heldJit[0] = g_heldJit[o][0]; k.heldJit[1] = g_heldJit[o][1];
+  k.jitSign = g_rbJitSign; k.viz = (float)g_rbViz.load(); k.gapR = GapReach(cams[e], cams[o], v2c); k.skySel = (uint32_t)g_rbSky.load();
+  k.mvScale[0] = mvs[0]; k.mvScale[1] = mvs[1];
+  memcpy(g_cbMem + 768 * slot, &k, sizeof k);
+  // Descriptors: t0 drawn colour, t1 drawn depth, t2 held colour, t3 held depth, t4 drawn motion, t5 held motion, u0 map, u1 out, u2 own map.
+  D3D12_CPU_DESCRIPTOR_HANDLE h = g_heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_inc * 12 * slot;
+  D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
+  int he = own ? o : e;
+  sv.Format = cd.Format; g_dev->CreateShaderResourceView(g_held[e], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_rbDepth[e], &sv, h); h.ptr += g_inc;
+  sv.Format = cd.Format; g_dev->CreateShaderResourceView(g_held[he], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_rbDepth[he], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_dev->CreateShaderResourceView(g_rbMv[e], &sv, h); h.ptr += g_inc;
+  g_dev->CreateShaderResourceView(g_rbMv[he], &sv, h); h.ptr += g_inc;
+  D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+  uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_map, nullptr, &uv, h); h.ptr += g_inc;
+  uv.Format = cd.Format; g_dev->CreateUnorderedAccessView(g_out, nullptr, &uv, h); h.ptr += g_inc;
+  uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_ownMap, nullptr, &uv, h);
+  RbBarrier(l, g_out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  l->SetComputeRootSignature(g_root);
+  l->SetDescriptorHeaps(1, &g_heap);
+  l->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + 768 * slot);
+  D3D12_GPU_DESCRIPTOR_HANDLE gh = g_heap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_inc * 12 * slot;
+  l->SetComputeRootDescriptorTable(1, gh);
+  D3D12_RESOURCE_BARRIER ub[2] = {}; ub[0].Type = ub[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub[0].UAV.pResource = g_map; ub[1].UAV.pResource = g_ownMap;
+  UINT gx = (g_rbW + 15) / 16, gy = (g_rbH + 15) / 16;
+  l->SetPipelineState(g_psoClear); l->Dispatch(gx, gy, 1); l->ResourceBarrier(2, ub);
+  l->SetPipelineState(g_psoSplat); l->Dispatch(gx, gy, 1);
+  if (own) { l->SetPipelineState(g_psoSplatOwn); l->Dispatch(gx, gy, 1); }
+  l->ResourceBarrier(2, ub);
+  l->SetPipelineState(g_psoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
+  RbBarrier(l, g_out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  CaptureRawCopy(l, eye[o], g_out);
+  RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  // This eye's picture, depth and camera are now the held ones for the other eye's next rebuild of it.
+  memcpy(g_heldVP[e], srcVP, 64); memcpy(g_heldCam[e], cams[e], 64); g_heldJit[e][0] = jit[0]; g_heldJit[e][1] = jit[1]; g_heldOk[e] = true;
+  c_rebuilds++;
+  g_lastOk = true;
+  return true;
+}
+void RbGpuStats(char* out, size_t n) {
+  extern uint64_t RbMvFixCount();
+  snprintf(out, n, "rebuilt %llu, skipped %llu, motion fixes %llu | own %d near %.3f filter %d viz %d gap near %.2f jit %+.0f fwd %+d",
+           (unsigned long long)c_rebuilds.exchange(0), (unsigned long long)c_skipped.exchange(0), (unsigned long long)RbMvFixCount(), g_rbOwn.load(), g_rbNearer.load(), g_rbFilt.load(),
+           g_rbViz.load(), g_rbGapNear.load(), g_rbJitSign.load(), g_rbFwdSign.load());
+}
+#include "rebuild_mv.inc"
+#include <string>
+// Lab commands (command file): rbown n, rbnear f, rbfilt n, rbviz n, rbgap near max, rbjit s, rbmove f, rbsky n, rbfwd s.
+bool RbCommand(const std::string& c, const std::string& line) {
+  float a = 0, b = 0; int n = sscanf(line.c_str(), "%*s %f %f", &a, &b);
+  if (n < 1) return false;
+  if (c == "rbown") g_rbOwn = (int)a;
+  else if (c == "rbnear") g_rbNearer = a;
+  else if (c == "rbfilt") g_rbFilt = (int)a;
+  else if (c == "rbviz") g_rbViz = (int)a;
+  else if (c == "rbgap") { g_rbGapNear = a; if (n > 1) g_rbGapMax = (int)b; }
+  else if (c == "rbjit") g_rbJitSign = a;
+  else if (c == "rbmove") g_rbMoveThr = a;
+  else if (c == "rbsky") g_rbSky = (int)a;
+  else if (c == "rbfwd") g_rbFwdSign = a < 0 ? -1 : 1;
+  else if (c == "rbmvfix") g_rbMvFix = (int)a;
+  else if (c == "rbmvsign") g_rbMvSign = a < 0 ? -1.f : 1.f;
+  else return false;
+  Log("CMD %s", line.c_str());
+  return true;
+}

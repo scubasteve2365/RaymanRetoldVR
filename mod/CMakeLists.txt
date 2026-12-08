@@ -14,7 +14,7 @@ add_library(minhook STATIC
 target_include_directories(minhook PUBLIC third_party/minhook/include)
 set_property(TARGET minhook PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-add_library(version SHARED src/main.cpp src/capture.cpp src/hud.cpp src/sl.cpp src/xr.cpp src/perf.cpp src/rebuild.cpp src/rebuild_cap.cpp src/version_stubs.asm src/version.def)
+add_library(version SHARED src/main.cpp src/capture.cpp src/hud.cpp src/sl.cpp src/xr.cpp src/perf.cpp src/rebuild.cpp src/rebuild_cap.cpp src/rebuild_gpu.cpp src/version_stubs.asm src/version.def)
 target_compile_features(version PRIVATE cxx_std_17)
 target_compile_definitions(version PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(version PRIVATE psapi minhook)

@@ -50,7 +50,7 @@ void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t v
 static void DlssStat();
 static const char* kBuild = "build 21 dev (2026-12-08, Rebuilt Stereo)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
-void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
+bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
@@ -236,7 +236,7 @@ static std::atomic<int> g_orderLog{0};
 // frame are kept in a ring by camera sequence; when the right eye's copy is recorded, the sequence it was drawn with
 // (newest minus g_pairLag) is noted, and the submit at that frame's Present sends that pair. Without it, a game that
 // runs ahead of its Present (GPU bound, below the headset rate) sent the next frame's pose with a picture (2026-12-05).
-struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; int eye; };  // eye: 0 both drawn, 1 / 2 only that engine eye (alternate eye)
+struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; int eye; float cam[2][16]; float opose[7]; };  // cam: both eyes' camera-to-world this tick; opose: the other eye's pose (Rebuilt Stereo)  // eye: 0 both drawn, 1 / 2 only that engine eye (alternate eye)
 static DrawnPair g_pairRing[16], g_pairPending;
 static std::atomic<uint32_t> g_camSeq{0}, g_copySeq{0};
 static std::atomic<int> g_pairMode{1}, g_pairLag{0};
@@ -557,6 +557,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     { char rb[200]; AltStats(rb, sizeof rb); Log("REBUILD %s", rb); }
     { char rb[256]; RbStats(rb, sizeof rb); Log("RBCAP %s", rb); }
     { extern void RbCamStats(char*, size_t); char rb[400]; RbCamStats(rb, sizeof rb); Log("RBCAM %s", rb); }
+    { extern void RbGpuStats(char*, size_t); char rb[300]; RbGpuStats(rb, sizeof rb); Log("RBGPU %s", rb); }
     {
       LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
       double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
@@ -915,7 +916,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   // Rebuilt Stereo step 3: both eyes' cameras for this tick, the one drawn and the one that will be rebuilt, from the same
   // head pose and game camera (pose test and fake head left out: lab only). The drawn eye's own result is checked
   // against `out` (RBCAM self check) and, in native stereo, the other eye's against its real camera on its own call.
-  float cams[2][16];
+  float cams[2][16], opose[7] = {};
   for (int vv = 0; vv < 2; vv++) {
     float dv[3] = {hp[vv][4] - g_origin[0], hp[vv][5] - g_origin[1], hp[vv][6] - g_origin[2]};
     float pv[3] = {cy * dv[0] + sy * dv[2], dv[1], -sy * dv[0] + cy * dv[2]};
@@ -936,6 +937,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
       cams[vv][12 + c] = C[c] + k * (pv[0] * R[c] + pv[1] * U[c] + pv[2] * B[c]);
     }
     cams[vv][3] = m[3]; cams[vv][7] = m[7]; cams[vv][11] = m[11]; cams[vv][15] = m[15];
+    if (vv != v) { opose[0] = qev[0]; opose[1] = qev[1]; opose[2] = qev[2]; opose[3] = qev[3]; opose[4] = hp[vv][4]; opose[5] = hp[vv][5]; opose[6] = hp[vv][6]; }
   }
   RbNoteCams(v, out, cams);
   g_camSetTransform(rec, out);
@@ -952,6 +954,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
   std::lock_guard<std::mutex> pl(g_pairLock);
   memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
+  memcpy(g_pairPending.cam, cams, sizeof cams); memcpy(g_pairPending.opose, opose, sizeof opose);
   if (srcEye == 0) { g_pairPending.eye = eye; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }  // one eye a tick
   else if (v == 1) { g_pairPending.eye = 0; g_pairPending.testSign = g_drawnSign; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
 }
@@ -1246,6 +1249,8 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 
 // ---------------- VR start ----------------
 // Returns the engine eye of the pair the copy belongs to (0 = both eyes drawn).
+// Rebuilt Stereo: both eyes' cameras of the pair the last eye copy belongs to.
+bool EyePairCams(float cams[2][16]) { std::lock_guard<std::mutex> pl(g_pairLock); const DrawnPair& d = g_pairRing[g_copySeq.load() & 15]; if (!d.eye) return false; memcpy(cams, d.cam, sizeof d.cam); return true; }
 int EyeCopyNote(int eye) {
   int pe = 0;
   if (eye == 1) { uint32_t q = g_camSeq.load() - (uint32_t)g_pairLag.load(); g_copySeq = q; std::lock_guard<std::mutex> pl(g_pairLock); pe = g_pairRing[q & 15].eye; }
@@ -1261,6 +1266,7 @@ static void SubmitEyes(void* l, void* r) {
     int de = d.eye;
     for (int e = 0; e < 2; e++) {
       if (de == 0 || de == e + 1 || !held[e]) { memcpy(heldPose[e], d.pose[e], sizeof heldPose[e]); memcpy(heldTan[e], d.tan[e], sizeof heldTan[e]); held[e] = true; }
+      else if (AltMode() == 2 && RbRebuiltOk()) { memcpy(heldPose[e], d.opose, sizeof heldPose[e]); memcpy(heldTan[e], d.tan[de - 1], sizeof heldTan[e]); }  // rebuilt for this tick's pose (symmetric views: same tangents)
       XrSetDrawnView(e, heldPose[e], heldTan[e]);
     }
     if (g_poseTestLog > 0) Log("POSETEST pair %u (newest %u) sent with sign %d", g_copySeq.load(), g_camSeq.load(), d.testSign);
@@ -1379,6 +1385,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "freeaspect") { g_freeAspect = atoi(arg); Log("CMD free aspect %d", (int)g_freeAspect); }
   else if (c == "alteye") { AltSet(atoi(arg)); }
   else if (c == "rbcap") { RbSetCap(atoi(arg)); }
+  else if (c.rfind("rb", 0) == 0 && RbCommand(c, line)) {}
   else if (c == "rbdump") { RbDumpStart(arg); }  // 1: one eye a tick (engine mono, eyes in turn)
   else if (c == "aspprobe") { g_aspProbe = atoi(arg) > 0 ? atoi(arg) : 3; }
   else if (c == "aspapply") { g_aspApplyReq = 1; Log("CMD aspect apply requested"); }
