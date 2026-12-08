@@ -1,0 +1,259 @@
+PASSCOUNT 2.00 per frame | MFaceman
+PASSCOUNT 1.00 per frame | virtual void MR_DX12_RenderContext::Present()
+PASSCOUNT 1.00 per frame | virtual void MR_DXGI_SwapChain::Present(uint)
+PASSCOUNT 1.00 per frame | void Gfx_PersistentMeshInstanceDataBase::FlushUpdates()
+PASSCOUNT 0.34 per frame | void Gfx_RaytracingInternal::UpdateBVHLoading()
+PASSCOUNT 1.00 per frame | void Gfx_ImpostorManagerPerView::FlushImpostorUpdates()
+PASSCOUNT 1.00 per frame | void Gfx_ViewGeometryRenderer::RunStaticMeshCulling()
+PASSCOUNT 1.00 per frame | void Gfx_DecalTrailManager::FlushPendingBufferCopies(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_ViewGeometryRenderer::RunImpostorCulling()
+PASSCOUNT 1.00 per frame | Color Cull Impostor
+PASSCOUNT 1.00 per frame | Color Cull Vista
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::UpdateTextures()
+PASSCOUNT 1.00 per frame | void Gfx_ViewHelper::GenEyeCausticLUT()
+PASSCOUNT 1.00 per frame | void Gfx_TerrainManager::UpdateTerrain(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_DeformableSurfaceDecalsRenderer::UpdateDeformableSurfaceDecalsRenderer(Gfx_View *)
+PASSCOUNT 34.42 per frame | void MR_TempMemoryPool::FlushPendingFrees()
+PASSCOUNT 1.00 per frame | void Gfx_BendVolume::Render(Gfx_View *)
+PASSCOUNT 1.00 per frame | Update Forces
+PASSCOUNT 1.00 per frame | Update Springs
+PASSCOUNT 1.00 per frame | void Gfx_WindVolume::Render(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_VegetationDisplacementField::Render(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_ViewHelper::FlushMeshBuffers()
+PASSCOUNT 1.00 per frame | void Gfx_ComputeShaderSkinningManager::Update(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::PreGPUParticlesUpdate(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_ComputeShaderSkinningManager::ReadbackRayCastResults(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_DeformableSurfaceHeightfieldGenerator::Render(Gfx_View *, Gfx_DeformableSurfaceRenderer *)
+PASSCOUNT 1.00 per frame | Readback Raycast Result
+PASSCOUNT 4.00 per frame | void Gfx_ViewGeometryRenderer::RenderDepth(RenderDepthPass)
+PASSCOUNT 1.00 per frame | void Gfx_Sky::UpdateCompute(Gfx_View *)
+PASSCOUNT 2.00 per frame | SB::OnPreDrawDepth
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::CreateGpuParticleCollisionDepthAndNormals(Gfx_View *)
+PASSCOUNT 8.00 per frame | void Gfx_ViewGeometryRenderer::RenderDepthInternal(bool, DepthSubpassFlags, MR_EyeSide)
+PASSCOUNT 4.00 per frame | Flush
+PASSCOUNT 2.00 per frame | SB::OnPostDrawDepthPreDownsample
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::PostRenderDepth0_Setup()
+PASSCOUNT 10.22 per frame | void Gfx_ViewGeometryRenderer::RenderTerrain(Gfx_RenderMode, Gfx_ViewIndex, bool)
+PASSCOUNT 9.00 per frame | void Gfx_ViewGeometryRenderer::RenderImpostorLod(Gfx_RenderMode, Gfx_ViewIndex, Gfx_RenderSet, bool)
+PASSCOUNT 9.00 per frame | void Gfx_ViewGeometryRenderer::RenderVistaLod(Gfx_RenderMode, Gfx_ViewIndex, Gfx_RenderSet, bool)
+PASSCOUNT 2.00 per frame | Flush particles
+PASSCOUNT 4.00 per frame | Flush stencil particles
+PASSCOUNT 2.00 per frame | Flush FP 1 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP Particles 1 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP stencil 1 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP Particles stencil 1 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP 2 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP Particles 2 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP stencil 2 Meshlets
+PASSCOUNT 2.00 per frame | Flush FP Particles stencil 2 Meshlets
+PASSCOUNT 2.00 per frame | bool Gfx_RenderTargets::PreComputeMotionVectors(Gfx_View &)
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::PreComputeQuarterDepth_Multipurpose(const Gfx_ViewEyeData &, bool, Gfx_GPUOcclusionDepth *, const Gfx_V
+PASSCOUNT 4.00 per frame | Flush stencil
+PASSCOUNT 1.00 per frame | void Gfx_ViewGeometryRenderer::RenderShadows()
+PASSCOUNT 1.00 per frame | CSM
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::SetupShadowsResolvedResources()
+PASSCOUNT 1.00 per frame | void Gfx_ViewGeometryRenderer::RenderSpotShadows()
+PASSCOUNT 1.00 per frame | PreRender
+PASSCOUNT 1.00 per frame | void Gfx_LocalShadows::PreRender(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_LocalShadowRenderer::PerformClears(Gfx_View *)
+PASSCOUNT 1.00 per frame | Spotlights
+PASSCOUNT 1.00 per frame | void Gfx_LocalShadows::PostRender(Gfx_View *)
+PASSCOUNT 0.12 per frame | Low Res Sky
+PASSCOUNT 1.00 per frame | void Gfx_Sky::ComputeMoonAndSunCoverage(MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 1.00 per frame | void Gfx_Scattering::UpdateVolumetricClouds(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::PostRenderDepth1_Downsample()
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::ComputeQuarterDepth_Multipurpose(const Gfx_ViewEyeData &, bool, const Gfx_ViewSettings &, Gfx_ShadowHis
+PASSCOUNT 2.00 per frame | Quarter
+PASSCOUNT 2.00 per frame | Small 1
+PASSCOUNT 2.00 per frame | Dilate Min Z
+PASSCOUNT 2.00 per frame | Small 2 (8x8)
+PASSCOUNT 2.00 per frame | Light Culling Prepare MinMax Depth
+PASSCOUNT 2.00 per frame | bool Gfx_OcclusionCullingPerView::StartReadbackInternal()
+PASSCOUNT 2.00 per frame | MR_WAITABLE_CALL_ON_COMPLETION
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::PostRenderDepth2_SetTextureRefs()
+PASSCOUNT 2.00 per frame | SB::OnPostDrawDepth
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::RenderGBuffers()
+PASSCOUNT 2.00 per frame | SB::OnPreDrawGBuffer
+PASSCOUNT 2.00 per frame | SB::OnPostDrawGBuffer
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::PostGBuffer()
+PASSCOUNT 2.00 per frame | Gfx_GBufferFinalizer::ModifyGBuffer
+PASSCOUNT 2.00 per frame | bool Gfx_GBufferFinalizer::ModifyGBuffer(Gfx_View *, bool &)
+PASSCOUNT 2.00 per frame | void Gfx_GPUOcclusionDepth::GenerateCurrentFrameOcclusion()
+PASSCOUNT 2.00 per frame | void Gfx_TileLightData::UpdateGPUCulling(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_TileLightData::UpdateGPUCulling_Internal(Gfx_View *, Gfx_TileLightData::GpuCullingBuffers::TileLightType, Gfx_TileLigh
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::DownscaleExtendedMaterial(const MC_Recti &, bool &)
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::DownscaleNormal(const MC_Recti &)
+PASSCOUNT 2.00 per frame | void Gfx_TileLightData::UpdateIndirectLightingArgs(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::ComputeResolvedShadows()
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::BlurResolvedShadows()
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::ResetResolvedShadowsTemps()
+PASSCOUNT 2.00 per frame | void Gfx_Scattering::UpdateScatteringVolume(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::PostGPUParticlesUpdate(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_ParticleManager::RenderParticleLightVolume(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderDeferred()
+PASSCOUNT 2.00 per frame | void Gfx_Deferred::Light(Gfx_View *, const MC_Ptr<MR_ShaderState> *)
+PASSCOUNT 2.00 per frame | void Gfx_Sky::Render(Gfx_View &)
+PASSCOUNT 2.00 per frame | MR_Texture *Gfx_Sky::PrecomputeSkyScattering()
+PASSCOUNT 2.00 per frame | Sky
+PASSCOUNT 2.00 per frame | SSS2
+PASSCOUNT 2.00 per frame | Generate SSS GBuffer
+PASSCOUNT 2.00 per frame | Write Tiles
+PASSCOUNT 2.00 per frame | Sampling
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::RenderColor_Pass0_Setup()
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::RenderColor_Pass1_DepthWritable()
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::RenderColor_Pass2_DepthReadOnly()
+PASSCOUNT 2.00 per frame | void Gfx_World::RenderScreenSpaceDecals(Gfx_View *)
+PASSCOUNT 2.00 per frame | SB::OnPostDrawOpaque
+PASSCOUNT 2.00 per frame | SB::OnPreDrawWater
+PASSCOUNT 2.00 per frame | SB::OnPostFXTag
+PASSCOUNT 2.00 per frame | SB::PostFXTag::All
+PASSCOUNT 2.00 per frame | SB::OnPreDrawAquarium
+PASSCOUNT 2.00 per frame | SB::OnPostDrawTransparent
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::PrepareFogBlurAlpha()
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderPostEffectsEarly()
+PASSCOUNT 2.00 per frame | void Gfx_UINodeRenderer::Internal::OnPreDrawPostFx(Gfx_World *, Gfx_View *)
+PASSCOUNT 2.00 per frame | SB::OnPreDrawPostFx
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectDepthOfField::SetConstants(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectDepthOfField::RenderCoC(MR_TempPixelStorage &, const MC_Vector3i &, const MC_Recti &)
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectTAA::Render(Gfx_View *, MR_TempPixelStorage &, MR_TempPixelStorage &)
+PASSCOUNT 2.00 per frame | Decode Motion Vectors
+PASSCOUNT 2.00 per frame | bool Gfx_DLSS::UpscaleInternal(Gfx_View *, const MR_TempPixelStorage &, const MR_TempPixelStorage &)
+PASSCOUNT 2.00 per frame | ExecuteExternalCommandList
+PASSCOUNT 2.00 per frame | Temporal Smoothing
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderUIEarly()
+PASSCOUNT 2.00 per frame | void Gfx_UINodeRenderer::Internal::OnDrawUIBlurMask(Gfx_View *, Gfx_PostEffectRect &, Gfx_PostEffectRect &)
+PASSCOUNT 2.00 per frame | UI Render BlurBackground
+PASSCOUNT 1.00 per frame | void Gfx_UINodeRenderer::Internal::OnDrawUI(Gfx_View *, Gfx_Resource *)
+PASSCOUNT 1.00 per frame | UI Render Background
+PASSCOUNT 1.00 per frame | UI Render Normal
+PASSCOUNT 1.00 per frame | SB::OnDrawUI
+PASSCOUNT 2.00 per frame | SB::OnPrePostEffects
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderPostEffects()
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectDownsamples::StableDownsampleMulti(const Properties &, const Gfx_PostEffectResources &, MR_ShaderState *)
+PASSCOUNT 2.00 per frame | static void Gfx_Histogram::Histogram(Gfx_View *, const Gfx_PostEffectRect &)
+PASSCOUNT 1.00 per frame | void Gfx_Histogram::UpdateCompute(Gfx_View *, const Gfx_PostEffectRect &)
+PASSCOUNT 1.00 per frame | Clear
+PASSCOUNT 1.00 per frame | Main
+PASSCOUNT 1.00 per frame | Histogram Copy
+PASSCOUNT 1.00 per frame | End
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderPostEffectsAfterDOF()
+PASSCOUNT 2.00 per frame | bool Gfx_PostEffectBloom::Render(Gfx_PostEffectRect &, Gfx_PostEffectRect *, const Gfx_PostEffectDownsamples &, const MC_Vector
+PASSCOUNT 2.00 per frame | Local Exposure Bilateral Filtering
+PASSCOUNT 2.00 per frame | Local Exposure and UI Blur
+PASSCOUNT 4.00 per frame | Downsample
+PASSCOUNT 2.00 per frame | UI Blur
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectUI::RenderLate(Gfx_View *, Gfx_PostEffectUIResources &, MR_Texture *, const Gfx_PostEffectBloom &, bool)
+PASSCOUNT 2.00 per frame | void Gfx_PostEffectTransform::TransformAndBlendUI(const Gfx_PostEffectRect &, Gfx_PostEffectRect &, int, MR_ShaderInputProvider
+PASSCOUNT 2.00 per frame | void Gfx_PostEffect::ToneMapAndComposite(const Gfx_ViewOutputs &, Gfx_PostEffectResources &, Encoding, bool, bool, Gfx_RenderTa
+PASSCOUNT 2.00 per frame | Apply Tonemapping
+PASSCOUNT 2.00 per frame | SB::OnPostDrawPostFx
+PASSCOUNT 2.00 per frame | void Gfx_ViewHelper::RenderPostEffectsLate()
+PASSCOUNT 1.00 per frame | SB::OnFrameDone
+PASSCOUNT 1.00 per frame | void Gfx_View::RenderCleanup()
+PASSCOUNT 2.00 per frame | void Gfx_GPUOcclusionDepth::ReprojectOcclusion()
+PASSCOUNT 2.00 per frame | void Gfx_GPUOcclusionDepth::Reproject(const MR_ViewConstants &)
+PASSCOUNT 2.00 per frame | void Gfx_GPUOcclusionDepth::Finish(const MR_ViewConstants &, MR_Texture *, const MC_Optional<float> &)
+PASSCOUNT 1.00 per frame | void Gfx_GPUOcclusionDepth::PrepareCSMOcclusion()
+PASSCOUNT 2.00 per frame | GI
+PASSCOUNT 2.00 per frame | Calculate
+PASSCOUNT 2.00 per frame | Fog Reproject
+PASSCOUNT 2.00 per frame | Integrate
+PASSCOUNT 2.00 per frame | void Gfx_Scattering::TraceDistantScattering(Gfx_View *)
+PASSCOUNT 2.00 per frame | TraceFogAndClouds
+PASSCOUNT 2.00 per frame | Reconstruct
+PASSCOUNT 2.00 per frame | Denoise
+PASSCOUNT 2.00 per frame | void Gfx_Scattering::ApplyScattering(Gfx_View *)
+PASSCOUNT 2.00 per frame | Dilate Reactive Voxel Counters
+PASSCOUNT 2.00 per frame | Downsample minmax
+PASSCOUNT 2.00 per frame | Spread
+PASSCOUNT 2.00 per frame | ProjectScreenspace
+PASSCOUNT 2.00 per frame | ScreenspaceBlur
+PASSCOUNT 5.00 per frame | virtual phoenix::Result Phoenix_RenderContext::Draw(const phoenix::RenderData &, const phoenix::DrawCalls &)
+PASSCOUNT 1.00 per frame | void Gfx_VolumetricClouds::UpdateClouds(Gfx_View *)
+PASSCOUNT 1.00 per frame | Filter sky
+PASSCOUNT 1.00 per frame | Shadows
+PASSCOUNT 10.22 per frame | void Gfx_TerrainVT::Render(Gfx_View *, Gfx_RenderMode, Gfx_ViewIndex)
+PASSCOUNT 1.00 per frame | void Gfx_Water::UpdateTexture(Gfx_View *)
+PASSCOUNT 4.00 per frame | bool Gfx_VirtualTexture::Update(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterManager::UpdateWaterRendererPreDepth(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdatePreDepth(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateWaterLookupTextures(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>>
+PASSCOUNT 1.00 per frame | void Gfx_WaterDynamicSimulation::Update(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterManager::UpdateWaterWaves_1(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterManager::UpdateWaterWaves_2(Gfx_View *)
+PASSCOUNT 2.00 per frame | void Gfx_WaterManager::ResetWaterWaveTemps_1(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterManager::ResetWaterWaveTemps_2(Gfx_View *)
+PASSCOUNT 0.58 per frame | Block Compression
+PASSCOUNT 7.00 per frame | void Gfx_WebmMovieImpl::UpdateFrameTexture()
+PASSCOUNT 0.58 per frame | MR_Texture *Gfx_TerrainVTTypeSrc::ConsumeGpuSquareRenderVolumes(MC_Vector2i, int)
+PASSCOUNT 0.58 per frame | void Gfx_TerrainMaterialRenderer::Render(Gfx_View *, Constants &, RenderFlags, MR_Texture *, MR_Texture *, MR_Texture *, MR_Tex
+PASSCOUNT 0.58 per frame | Classify tiles
+PASSCOUNT 0.58 per frame | Evaluate materials
+PASSCOUNT 0.58 per frame | Merge textures
+PASSCOUNT 0.29 per frame | void Gfx_TerrainVT::UpdateMaterialMipUsage(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 37.93 per frame | void Gfx_RenderQueueBase::Flush(Gfx_RenderMode, int, uint8, MC_StaticArray<MR_DepthStencilState *, 2> *, bool *) const
+PASSCOUNT 2.00 per frame | Flush gbuffer
+PASSCOUNT 2.00 per frame | Flush transparent after water
+PASSCOUNT 2.00 per frame | Flush Draw PostFX Tag Transparent Mask
+PASSCOUNT 2.00 per frame | Flush postfx early transparent depth buffer
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::ComputeDepthAfterTransparent(Gfx_View &)
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::DecodeRTMotionVectorTo2DZ(Gfx_View &)
+PASSCOUNT 2.00 per frame | void Gfx_View::SaveStereoTex()
+PASSCOUNT 1.00 per frame | void Gfx_View::CreateRedGreenStereo()
+PASSCOUNT 1.00 per frame | void Gfx_StaticMeshManager::ToggleMeshesVisibility(Gfx_View &)
+PASSCOUNT 1.00 per frame | void Gfx_StaticMeshManager::ClearVertexIndexBuffers(const Gfx_StaticMeshCullingData &)
+PASSCOUNT 1.00 per frame | void Gfx_StaticMeshManager::CullVertexIndexColor(const Gfx_StaticMeshCullingData &, MR_BufferView **, MR_BufferView **, Gfx_Vie
+PASSCOUNT 1.00 per frame | void Gfx_StaticMeshManager::CullVertexIndexShadow(const Gfx_StaticMeshCullingData &, MR_BufferView **, MR_BufferView **, Gfx_Vi
+PASSCOUNT 1.00 per frame | void Gfx_StaticMeshManager::CullVertexIndexSpot(const Gfx_StaticMeshCullingData &, MR_BufferView **, MR_BufferView **, bool)
+PASSCOUNT 6.22 per frame | FlushOpaque
+PASSCOUNT 5.71 per frame | FlushAlpha
+PASSCOUNT 1.00 per frame | Partial Clears
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::UpdateGPUParticles(Gfx_View *)
+PASSCOUNT 15.73 per frame | void Gfx_StaticMeshManager::Render(Gfx_View &, const Gfx_StaticMeshRenderData &, Gfx_ViewIndex, MR_DepthStencilState *)
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::UpdateGPUParticles_Internal(Gfx_View *, MR_Texture *, MR_Texture *, MR_Texture *, bool, const Gfx_GPU
+PASSCOUNT 1.00 per frame | Clear Draw Args
+PASSCOUNT 0.37 per frame | Spawn
+PASSCOUNT 1.00 per frame | Update
+PASSCOUNT 1.00 per frame | Data Readback
+PASSCOUNT 1.00 per frame | Resource Transitions
+PASSCOUNT 2.00 per frame | Flush gbuffer extended
+PASSCOUNT 1.00 per frame | void Gfx_ParticleManager::UpdateGPUParticles_DMACopies()
+PASSCOUNT 2.00 per frame | Flush gbuffer MV
+PASSCOUNT 2.00 per frame | Flush gbuffer extended MV
+PASSCOUNT 2.00 per frame | LightVolume.Directionless
+PASSCOUNT 2.00 per frame | Blur.Directionless
+PASSCOUNT 1.00 per frame | void Gfx_ParticleRenderer::UpdateGISamples(Gfx_View &)
+PASSCOUNT 7.53 per frame | static void Gfx_ParticleRenderer::DrawCallback(const Gfx_RenderQueueItem *, uint, Gfx_RenderMode, int, uint8, MC_StaticArray<MR
+PASSCOUNT 2.00 per frame | Flush transparent after Depth of Field
+PASSCOUNT 1.00 per frame | Compute Skinning
+PASSCOUNT 1.00 per frame | Compute Triangle Normals
+PASSCOUNT 1.00 per frame | Compute Vertex Normals
+PASSCOUNT 2.00 per frame | Flush Draw PostFX Tag Mask Pass1
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::RenderVolumePlaneMask(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 1.00 per frame | void Gfx_WaterDynamicSimulation::UpdateDisplacement(Gfx_View *, MC_Vector2i, MC_Vector2f)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateWaves_1_Graphics(Gfx_View *)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::RenderScreenSimData(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::RenderCascadeSimData(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateWaves_2_Compute(Gfx_View *, bool)
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateProfileBuffer(Gfx_View *)
+PASSCOUNT 1.00 per frame | Water wave param buffer creation
+PASSCOUNT 1.00 per frame | Water profile buffer creation
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateCascadeWaves(Gfx_View *, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &)
+PASSCOUNT 2.00 per frame | Water Classify tiles
+PASSCOUNT 1.00 per frame | Water Wind mask
+PASSCOUNT 2.00 per frame | Water Wave Simulation Displacement
+PASSCOUNT 1.00 per frame | Water Normals
+PASSCOUNT 1.00 per frame | void Gfx_WaterRenderer::UpdateScreenWaves(Gfx_View *, bool, MC_GrowingArray<MC_Pair<MR_TransitionMode, MR_TrackedResource *>> &
+PASSCOUNT 1.00 per frame | Water screen wind mask
+PASSCOUNT 1.00 per frame | Water Final Flow
+PASSCOUNT 1.00 per frame | Water Screen Normals
+PASSCOUNT 2.00 per frame | void Gfx_WaterManager::RenderTransparentWaterGBuffers(Gfx_View *)
+PASSCOUNT 4.00 per frame | void Gfx_WaterRenderer::Render(Gfx_View *, RenderMode, MR_EyeSide, const MC_Matrix44 *)
+PASSCOUNT 2.00 per frame | Water render color
+PASSCOUNT 2.00 per frame | Water render final color
+PASSCOUNT 2.00 per frame | void Gfx_Resource::Resolve_Copy(const MC_Recti &, uint)
+PASSCOUNT 2.00 per frame | void Gfx_ViewGeometryRenderer::RenderWater(uint8, MR_EyeSide, bool)
+PASSCOUNT 2.00 per frame | Water render color depth
+PASSCOUNT 2.00 per frame | void Gfx_RenderTargets::ComputeDepthAfterWater(Gfx_View &, bool, bool)
+PASSCOUNT 2.00 per frame | Flush transparent before water
+PASSCOUNT 1.00 per frame | Sort

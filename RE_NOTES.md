@@ -516,3 +516,28 @@ Lab notes: after `stop`, run `steamvr_off` before the next launch (already in HA
 ## Edge scan on RigB (2026-12-08 15:38, buildid 26941194, build 19p, treehouse, eyes 3760x3264 with Steve's tangents via faketan 1.074 0.934 0.870 0.870, sharpen 0.8)
 
 Steve sees faint transparent vertical edges at about 20% and 80% (or 1/3 and 2/3) of his view. Both grabbed eyes, 4 grabs: column-mean steps and horizontal-gradient spikes only at scene edges (tree trunks, 24% and 73%, same in all grabs, follow the content); frame-to-frame change per column has no step near 18% or 82%. **No seam in the eye pictures on RigB.** So it appears only in the headset (compositor, lens, or something that needs head motion, such as DLSS history). Next: Steve takes a mod snapshot (General tab, Take snapshot) while he sees the edge, then `lab.py riga_snaps`.
+
+## Pass skip test (RigB 2026-12-08 15:52 to 16:19, buildid 26941194, lab build 20 + skip probes, sha256 ef2b494a...)
+
+Same scene and settings as "Performance pass" (treehouse, 3760x3264 per eye, Balanced, ray tracing off, pace 0, fps 300), base 91 to 92 fps. Commands (perf.cpp, need `vrlab_pix.txt`): `passcount <frames>` writes evidence\passcount.txt (begins per render frame per marker name; kept as `docs\passcount_26941194.txt`); `skippass <text> [n]` drops the draws, dispatches and ExecuteIndirects of passes whose name holds the text (n: only the n-th time in a frame), `skippass off`. Script `tools\skip_cost.sh` (8.5 s per reading, a screenshot per skip). Render frame counter for 26941194: exe+0x8707668.
+
+**Which passes run per eye (passcount, 59 frames).** The engine is already stereo-aware: names carry `MR_EyeSide`, and there are `Gfx_View::SaveStereoTex` (2 per frame) and `Gfx_View::CreateRedGreenStereo` (1 per frame, costs nothing). Once per frame already: sun shadow cascades (`RenderShadows`, `CSM`), spot shadows, volumetric clouds, GPU particle simulation, water wave and displacement simulation, terrain and virtual texture updates, skinning, static mesh culling, sky compute, histogram. Twice (once per eye): everything drawn from the eye (depth 8 sub-passes, G-buffer, deferred light, water render, transparents, post effects, DLSS) plus scattering volume, distant scattering, particle light volume, sky scattering precompute, resolved shadows, quarter depth, occlusion depth.
+
+**Skip results (ms saved for both eyes, valid runs only).**
+
+| Pass | ms | Picture when skipped |
+|---|---|---|
+| `Gfx_Scattering::UpdateScatteringVolume` (fog volume) | 0.61 (second eye only 0.12) | fog setting Off gives 0.52 the clean way |
+| `Gfx_WaterRenderer::Render` | 0.44 | water setting covers it (0.39) |
+| `TransformAndBlendUI` | 0.30 | broken: large black area, needed |
+| `RenderWater` 0.25, `RenderTransparentWaterGBuffers` 0.22, `UpdateWaterWaves_2` 0.23 | | water |
+| `RenderParticleLightVolume` | 0.23 (second eye only 0.09) | |
+| `TraceDistantScattering` | 0.19 (second eye only 0.07) | |
+| `ApplyScattering` 0.16, `Gfx_Deferred::Light` 0.14, `ComputeResolvedShadows` 0.14 | | |
+| 30 others (SSS2, particle collision, downsample, bloom, CoC, post late, histogram, decals, sky, occlusion, vista and impostor LOD, particle draws, clouds, terrain, quarter depth, GPU culling, UI blur mask, sky precompute second eye, stereo debug passes) | under 0.1 each | |
+
+The three shareable per-eye passes skipped for the second eye only add up to 0.28 ms. Not worth a feature.
+
+**Shadow skips break the game state.** Skipping `RenderShadows` or `RenderSpotShadows` turned the picture white (sun shadows) or removed whole trees (spot shadows), and the state stayed broken after `skippass off` until a relaunch, with fps 100 to 115 because the scene was broken. Their numbers (1.6 to 2.3 ms) are not costs. Shadow cost comes from the setting instead (Medium to Off 0.98 ms). Every skip after the first shadow skip in run a was redone after a relaunch (run c).
+
+Conclusion: skipping or sharing engine passes gives at most about 0.3 to 0.6 ms that the settings rows don't already give, and several passes break the picture. The frame is spread over many small per-eye passes by design; settings, DLSS output size and the DLSS model remain the levers.

@@ -47,7 +47,7 @@ Updated 2026-12-05. Phase: **build 6 on RigA since 2026-12-05 09:46 (deployed), 
 - Candidate menu rows for the build thread, with what they save on RigB: DLSS output size (the game's "Post Effects Render Resolution Scale", 0.875 now; 0.5 saves 1.8 ms), DLSS model J -> F 0.76 ms, shadows Medium -> Off 1.0 ms, reflection probes off 0.7 ms, fog off 0.5 ms, water lowest 0.4 ms. All together with scale 0.75 and shadows Low: 91.5 -> 121 fps (ray tracing off), 71.5 -> 88.5 (on). Needs Steve's eyes for the picture cost.
 - RigB's game folder holds build 19p (build 19 plus the probes). RigA still has build 19.
 
-## Pass skip test: method for the build thread (written 2026-12-08, not run yet)
+## Pass skip test (run 2026-12-08, results in RE_NOTES.md "Pass skip test": no pass worth skipping or sharing beyond the settings rows; method kept below)
 
 Goal: a table of ms saved per named engine pass, so Steve only judges the ones worth it. Lab only, needs `vrlab_pix.txt` in the game folder (arms the marker probe; remove it after).
 
