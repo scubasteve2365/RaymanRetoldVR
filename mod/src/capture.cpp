@@ -22,6 +22,7 @@
 #include "hud.h"
 
 extern void Log(const char* fmt, ...);
+int AltMode(); int AltCurEye(); int AltDrawEye();
 
 static ID3D12Device* g_device;
 static std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
@@ -63,6 +64,7 @@ static ID3D12Resource* g_eyeTex[2];
 static std::atomic<int> g_eyeW{0}, g_eyeH{0}, g_eyeFmt{0};
 static void (*g_eyeCallback)(void*, void*);
 static std::atomic<uint64_t> g_eyePairs{0}, g_eyeMissing{0};
+std::atomic<int> g_altCopyCur{0};  // alternate eye: eye copies made while an eye job ran on this thread (else the tick's drawn eye is used)
 
 // ---- game UI on its own panel: the engine's separate UI target, copied into our texture once both eyes are done ----
 static std::atomic<ID3D12Resource*> g_uiRes{nullptr};
@@ -488,12 +490,64 @@ static void Snap(IDXGISwapChain* chain, const std::wstring& path) {
 }
 
 static thread_local int t_depth = 0;
+// Alternate eye (engine mono, one eye a tick): the tick's picture is the back buffer. Copied at Present on the game's
+// queue into the texture of the eye that tick was drawn for (from the pose pairing), before the game presents it.
+static ID3D12CommandAllocator* g_mAlloc[3];
+static ID3D12GraphicsCommandList* g_mList;
+static ID3D12Fence* g_mFence;
+static uint64_t g_mVal[3], g_mNext;
+static int g_mSlot;
+static bool MonoCopy(IDXGISwapChain* chain) {
+  ID3D12CommandQueue* q = g_queue.load();
+  if (!q || !g_device) return false;
+  IDXGISwapChain3* s3 = nullptr;
+  if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&s3)))) return false;
+  ID3D12Resource* bb = nullptr;
+  HRESULT hr = s3->GetBuffer(s3->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&bb));
+  s3->Release();
+  if (FAILED(hr) || !bb) return false;
+  D3D12_RESOURCE_DESC d = bb->GetDesc();
+  int e = EyeCopyNote(1) - 1;
+  if (e < 0 || e > 1 || !EnsureEyeTex(d) || (int)d.Format != g_eyeFmt.load()) { bb->Release(); return false; }
+  if (!g_mList) {
+    for (auto& a : g_mAlloc) g_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a));
+    g_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_mAlloc[0], nullptr, IID_PPV_ARGS(&g_mList));
+    g_mList->Close();
+    g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_mFence));
+    Log("EYES mono copy list made (alternate eye)");
+  }
+  int s = g_mSlot; g_mSlot = (g_mSlot + 1) % 3;
+  if (g_mFence->GetCompletedValue() < g_mVal[s]) { HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_mFence->SetEventOnCompletion(g_mVal[s], ev); WaitForSingleObject(ev, 100); CloseHandle(ev); }
+  g_mAlloc[s]->Reset();
+  g_mList->Reset(g_mAlloc[s], nullptr);
+  D3D12_RESOURCE_BARRIER b[2] = {};
+  for (auto& x : b) { x.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; x.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; }
+  b[0].Transition.pResource = bb; b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT; b[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  b[1].Transition.pResource = g_eyeTex[e]; b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+  g_mList->ResourceBarrier(2, b);
+  g_origCopyResource(g_mList, g_eyeTex[e], bb);
+  for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
+  g_mList->ResourceBarrier(2, b);
+  if (g_eyeArmed.load() > 0) {  // lab grab (snapshot): both eyes as submitted this tick, drawn and held
+    g_eyeArmed = 0;
+    for (int k = 0; k < 2; k++) GrabRecord(g_mList, g_eyeTex[k], D3D12_RESOURCE_STATE_COPY_SOURCE, g_eyeName + L"_" + std::to_wstring(k) + L".bmp");
+    Log("EYES alternate eye grab: drawn eye %d this tick", e + 1);
+  }
+  g_mList->Close();
+  ID3D12CommandList* l = g_mList;
+  g_origExecute(q, 1, &l);
+  g_mVal[s] = ++g_mNext;
+  q->Signal(g_mFence, g_mVal[s]);
+  bb->Release();
+  return true;
+}
 static void OnPresent(IDXGISwapChain* chain) {
   ++g_presents;
   int idx = g_copyIndex.exchange(0);
   int eyes = g_eyeThisFrame.exchange(0);
   if (g_eyesOn.load()) {
-    if (eyes == 2 && g_eyeCallback) { ++g_eyePairs; g_eyeCallback(g_eyeTex[0], g_eyeTex[1]); }
+    if (eyes == 0 && AltMode() && MonoCopy(chain)) eyes = 1;
+    if ((eyes == 2 || eyes == 1 && AltMode()) && g_eyeCallback) { ++g_eyePairs; g_eyeCallback(g_eyeTex[0], g_eyeTex[1]); }
     else ++g_eyeMissing;
   }
   if (g_eyeArmed.load() > 0) { Log("EYES frame ended with %d eye copies not seen", g_eyeArmed.load()); g_eyeArmed = 0; }

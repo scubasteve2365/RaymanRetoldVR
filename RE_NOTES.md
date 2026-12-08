@@ -564,3 +564,21 @@ Log proof: each row logs `MENU <row> -> <value>`, the first change logs `PERFROW
 probes 2, water 3), the ini's [GameOriginal] holds the same, and fps returns to 85.3 to 85.6. DLSS model F logs
 `DLSSPRESET ... override 6`. Keys sent fast can drop one press (debounce), so the test script waits between keys.
 PresentMon wrote nothing this session; the mod's TICK lines were used instead.
+
+## Rebuilt Stereo step 1: one eye per game tick (RigB 2026-12-08 17:00 to 17:56, buildid 26941194, build 21 dev)
+
+Steve asked for Rebuilt Stereo as a comparison option (gate not passed, native stays the default). Step 1 of
+standards REBUILT_STEREO.md: the engine draws one eye per tick.
+
+| Finding | How | Status |
+|---|---|---|
+| Both eyes are drawn in exe+408AE20: view+0x1AF0 = eye (1, 2), slot+0x4B5E0 = eye, then calls A exe+4088DB0 and B exe+408A620 per eye | static disassembly, hooked at the four E8 call sites (signatures in main.cpp, `sE1` / `sE2`) | verified live (draw counts 138 / 138 per 2 s) |
+| exe+4085CE9 loop calls the job vfunc [rax+8] per eye: prepare only | skipping there changed no GPU work and hung in alternation | verified live |
+| Skipping one eye's A and B hangs the game | the main thread waits on the eye's job counter (exe+3D6CCD0 called from exe+40804BE, wait at rsi+0x58); found with the mod's hang watchdog (thread stacks after 4 s) | verified live |
+| Working method: engine mono (Stereo3D global = 0), eye 0's camera set to left or right in turn (AltPickEye), back buffer copied at Present into that eye's texture (MonoCopy), DLSS view 0 mapped to the drawn eye so each eye keeps its own DLSS history (viewport 8 / 40) | lab `alteye 1` | verified live |
+| Menus and screen panel keep the engine's stereo mode 4 | `g_panelNow` | code only |
+| Speed at 4208x3652 per eye (null headset default): native 71 fps, one eye a tick 121 fps; at 3760x3264 stereo 85 fps vs mono 164.8 fps | TICK lines, pace 0 | measured |
+| Pictures: alternate snapshot 17:55:25 fills the eye (no bars), stereo_check dx median -51 px, dy median 0, mean abs dy 9.5 px; native snapshot 17:56:00 dx -48, dy -3, mean abs dy 9.7 | `snapshot` (grabs both eye textures in mono), tools/stereo_check.py | verified |
+
+Eye textures are made at VR start; `clientsize` after that breaks the eye copies (EnsureEyeTex refuses a size change):
+picture tests at the default size, `clientsize` only for fps.

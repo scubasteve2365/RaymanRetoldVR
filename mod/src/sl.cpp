@@ -15,6 +15,9 @@
 #include <string>
 
 extern void Log(const char* fmt, ...);
+void RbNoteTag(uint32_t type, ID3D12Resource* r, uint32_t state, const uint32_t* ext);
+void RbNoteConst(const void* c);
+void RbAtEval(void* cmd);
 
 static bool Readable(const void* p, size_t n) {
   if (!p) return false;
@@ -85,7 +88,23 @@ static const char* BufName(uint32_t t) {
   return t < 16 ? n[t] : "?";
 }
 
+// ResourceTag (sl_core_types.h 2.x): base 32 (next, type id, version), Resource* +32, buffer type +40, lifecycle +44,
+// Extent {top, left, width, height} inline at +48; 64 bytes. Resource: native ID3D12Resource* +40, state +64.
+static const uint8_t kTagId[16] = {0xad, 0x5a, 0x6a, 0x4c, 0x45, 0xb4, 0x6c, 0x49, 0x87, 0xff, 0x1a, 0xf3, 0x84, 0x5b, 0xe6, 0x53};
+static std::atomic<uint32_t> g_evalTagSeen{0};
+static void NoteTagStruct(const uint8_t* t, bool fromEval) {
+  if (!Readable(t, 64) || memcmp(t + 8, kTagId, 16) != 0) return;
+  const uint8_t* res = *(const uint8_t* const*)(t + 32);
+  uint32_t type = *(const uint32_t*)(t + 40);
+  if (!Readable(res, 68)) return;
+  ID3D12Resource* d3d = *(ID3D12Resource* const*)(res + 40);
+  if (!Readable(d3d, 8)) return;
+  RbNoteTag(type, d3d, *(const uint32_t*)(res + 64), (const uint32_t*)(t + 48));
+  if (fromEval && type < 32) g_evalTagSeen |= 1u << type;
+}
 static int __cdecl HookEval(uint32_t feature, const void* frame, const void** inputs, uint32_t n, void* cmd) {
+  if (feature == 0 && n <= 16 && Readable(inputs, 8 * n))  // tags given with the evaluate call (and their chains)
+    for (uint32_t i = 0; i < n; i++) { const uint8_t* p = (const uint8_t*)inputs[i]; for (int k = 0; k < 8 && Readable(p, 32); k++) { NoteTagStruct(p, true); p = *(const uint8_t* const*)p; } }
   const void* in2[16]; uint8_t vb[40]; uint32_t evp = 0xFFFFFFFFu;
   if (n <= 16 && Readable(inputs, 8 * n)) {
     memcpy(in2, inputs, 8 * n);
@@ -94,6 +113,7 @@ static int __cdecl HookEval(uint32_t feature, const void* frame, const void** in
     inputs = in2;
   }
   // Lab (perf pass): slskip 1 answers "done" without running the upscale, so the frame rate difference is DLSS's own GPU cost.
+  if (feature == 0) RbAtEval(cmd);  // Rebuilt Stereo: this eye's depth and motion, before DLSS runs
   int r = (g_evalSkip.load() && feature == 0) ? 0 : g_origEval(feature, frame, inputs, n, cmd);
   uint32_t vp = 0xFFFFFFFFu;
   for (uint32_t i = 0; i < n && i < 8 && Readable(inputs, 8 * (i + 1)); i++)
@@ -113,11 +133,12 @@ static int __cdecl HookTag(const void* frame, const void* viewport, const void* 
   uint32_t vp = ViewportOf(viewport);
   bool detail = g_detail.load() > 0;
   for (uint32_t i = 0; i < n && i < 16; i++) {
-    const uint8_t* t = (const uint8_t*)tags + 56 * i;  // ResourceTag: base 32, Resource* 32, type 40, lifecycle 44, Extent* 48
-    if (!Readable(t, 56)) break;
+    const uint8_t* t = (const uint8_t*)tags + 64 * i;  // ResourceTag: base 32, Resource* 32, type 40, lifecycle 44, Extent 48 (inline)
+    if (!Readable(t, 64)) break;
+    NoteTagStruct(t, false);
     const uint8_t* res = *(const uint8_t* const*)(t + 32);
     uint32_t type = *(const uint32_t*)(t + 40), life = *(const uint32_t*)(t + 44);
-    const uint32_t* ext = *(const uint32_t* const*)(t + 48);
+    const uint32_t* ext = (const uint32_t*)(t + 48);
     char line[128];
     unsigned long long w = 0; unsigned h = 0; int fmt = 0;
     if (Readable(res, 48)) {
@@ -165,6 +186,7 @@ static int __cdecl HookConst(const void* c, const void* frame, const void* viewp
       Log("SLCALL constants vp %u jitter %.3f %.3f mvec scale %.5f %.5f near %.3f far %.1f fov %.3f aspect %.4f flags %u %u %u %u %u %u %u", vp, j[0], j[1], m[0], m[1], cam[0], cam[1], cam[2], cam[3], b[444], b[445], b[446], b[447], b[448], b[449], b[450]);
     }
   }
+  if (Readable(c, 452)) RbNoteConst(c);
   return g_origConst(c, frame, viewport);
 }
 
@@ -191,6 +213,7 @@ void SlStats(unsigned frames) {
   Log("SLSTAT %u frames: evaluate DLSS %u, NRD %u, NIS %u, Reflex %u, other %u, failed %u (last result %d) | tag calls %u | constants %u (reset %u: vp8 %u other %u, first-eye resets cleared %u) | viewports seen %#x | jitter vp0 %.3f %.3f vp1 %.3f %.3f",
       frames, g_evalN[0], g_evalN[1], g_evalN[2], g_evalN[3], g_evalOther, g_evalFail, g_lastEvalResult, g_tagN, g_constN, g_resetN, g_reset8, g_resetOther, g_resetFixed.exchange(0), g_vpMask, g_jit[0][0], g_jit[0][1], g_jit[1][0], g_jit[1][1]);
   for (int t : {3, 4, 0, 1}) if (g_tagLast[t][0]) Log("SLSTAT   %s", g_tagLast[t]);
+  if (uint32_t m = g_evalTagSeen.exchange(0)) Log("SLSTAT   tags given with evaluate: types %#x", m);
   memset(g_evalN, 0, sizeof g_evalN); g_evalOther = g_evalFail = g_tagN = g_constN = g_resetN = g_reset8 = g_resetOther = 0; g_vpMask = 0;
   for (auto& s : g_tagLast) s[0] = 0;
 }
