@@ -79,3 +79,6 @@ Updated 2026-12-05. Phase: **build 6 on RigA since 2026-12-05 09:46 (deployed), 
 ## LESSONS_LEARNED.md entries checked (2026-12-03)
 
 Not yet: nothing runs. To check before build 1: HDR option, DualSense (Phase 2), late-loaded DLL hooks (XInput1_4.dll ships in the game folder), game VSync or cap turned back on mid-session (the game re-requests its 60 limit every frame from the globals), headset slower than reported.
+
+## Build 17 (lab only, 2026-12-08, sha256 b06042a3ae00f524b07be7e0c9414d0827f9be3528121ecda55b42b1d1ffc47f)
+PIX GPU capture support for RigB (needs `vrlab_pix.txt` in the game folder, which is removed after use). Not handed off; RigA stays on build 16. GPU capture result: RE_NOTES "GPU capture at Steve's eye size".

@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 16 (2026-12-08)";
+static const char* kBuild = "build 17 (2026-12-08)";
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
 // the same place in the running version: buildid 26941194 (image 0x1B9A2000, patched 2026-12-07) from re\port_pair.py,
@@ -1329,6 +1329,15 @@ static void HandleCommand(const std::string& line) {
   else if (c == "submit") { g_submitOn = atoi(arg); Log("CMD copy eyes to the headset: %d", (int)g_submitOn); }
   else if (c == "eyecopy") { CaptureEyes(atoi(arg) != 0, SubmitEyes); }
   else if (c == "fxoff") { EffectsOff(); }
+  else if (c == "pixcapture") {  // pixcapture <frames> <name>: lab, needs vrlab_pix.txt at launch
+    unsigned n = 1; char name[64] = "cap"; sscanf(line.c_str(), "%*s %u %63s", &n, name);
+    HMODULE pix = GetModuleHandleW(L"WinPixGpuCapturer.dll");
+    using CaptureFn = HRESULT(WINAPI*)(PCWSTR, UINT32);
+    CaptureFn cap = pix ? (CaptureFn)GetProcAddress(pix, "CaptureNextFrame") : nullptr;
+    wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"C:/VRLab/evidence/RaymanRetoldVR/%hs.wpix", name);
+    HRESULT hr = cap ? cap(path, n) : E_FAIL;
+    Log("PIX capture of %u frames to %ls: %08lx", n, path, (unsigned long)hr);
+  }
   else if (c == "symx") { g_symX = atoi(arg); Log("CMD equal left and right view halves, eyes turned: %d", (int)g_symX); }
   else if (c == "faketan") { sscanf(line.c_str(), "%*s %f %f %f %f", &g_fakeTan[0], &g_fakeTan[1], &g_fakeTan[2], &g_fakeTan[3]); Log("CMD fake eye tangents %.3f %.3f %.3f %.3f (0 = headset)", g_fakeTan[0], g_fakeTan[1], g_fakeTan[2], g_fakeTan[3]); }
   else if (c == "snapshot") { SnapshotStart(); }
@@ -1417,6 +1426,12 @@ static std::string ReadBuildId() {
 }
 
 static DWORD WINAPI StartThread(void*) {
+  // Lab only (RigB): PIX's GPU capture layer must be in the process before the game makes its D3D12 device.
+  // On when the game folder holds vrlab_pix.txt (Rift Apart VR's method, its RE_NOTES "PIX on RigB").
+  if (GetFileAttributesA((g_gameDir + "/vrlab_pix.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {
+    HMODULE pix = LoadLibraryW(L"C:/VRLab/bin/pix/Microsoft PIX/2603.25/WinPixGpuCapturer.dll");
+    Log("PIX capturer %s", pix ? "loaded" : "not loaded");
+  }
   QueryPerformanceFrequency(&g_qpf);
   MODULEINFO mi{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi, sizeof mi);
   g_imageSize = mi.SizeOfImage;
