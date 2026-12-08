@@ -593,3 +593,14 @@ picture tests at the default size, `clientsize` only for fps.
 | Streamline constants per eye: cameraViewToClip [[0.969,0,0,0],[0,1,0,0],[0,0,-1e-4,1],[0,0,0.1,0]] (row vectors, reversed Z, near 0.1, far 1200), view = (right, up, +fwd) from cameraPos (left handed), jitter in pixels, mvec scale 0.5 / -0.5, depthInverted 1, cameraMotionIncluded 1 | rbdump + tools/rb_check.py | verified |
 | Matrices right: left depth put in the world and seen from the right camera matches the right eye's own depth within 1 % on 89.6 % of texels (median error 0.0002); with the cameras swapped 27.8 %; with view z = -fwd 20 % | tools/rb_check.py on rbn dump 18:00:53 | verified |
 | Eye cameras 0.210 game units apart, along the left camera's right axis (right eye on the right) | RBCAP | verified |
+
+## Rebuilt Stereo step 3: both eyes' cameras every tick (RigB 2026-12-08 18:20, buildid 26941194, build 21 dev)
+
+- Verified live (RBCAM line): the other eye's camera predicted by the mod from the drawn eye's camera and the eye pose equals the camera the game gets for that eye on the next tick, difference 0.00000. The mod's camera matrix equals the Streamline constants' camera (rows right, up, fwd, position; fwd is +row2).
+- Steps 4, 5 and 9 code (GPU rebuild, motion vector fix) built in rebuild_gpu.cpp and rebuild_mv.inc, not tested live yet.
+- Eye textures were made in format 19 (a depth format) because the eye-copy hook caught the mod's own depth copies. Fix built: the mod's copies use CaptureRawCopy, and AfterCopy never takes a depth format as the eye. Not tested live yet.
+
+## Launch blocked on RigB Steam (2026-12-08 18:46 to 19:00)
+
+- A stopped or failed launch leaves UbisoftGameLauncher.exe and upc.exe running, and Steam then says the app is running. Closing them (taskkill, graceful first) cleared it once.
+- 18:46:15 launch: Steam's console_log stops at "LaunchApp waiting for user response to ShowInterstitials". 18:50:24 launch: Steam shows "An error occurred while launching this game: Game already running" (seen in a capture of the Steam window, 18:58), and a "Launching..." window stays open. No game, Ubisoft or upc process is running. Mouse clicks on Close from the lab did not register; sending keys to Steam was refused by the session's safety check, so Steve clears it by hand.
