@@ -145,9 +145,9 @@ static void STDMETHODCALLTYPE HookOMSet(ID3D12GraphicsCommandList* cl, UINT n, c
   b.single = FALSE;
   b.hasDs = ds != nullptr; if (ds) b.ds = *ds;
 }
-void PerfOnList(void* cl);  // perf.cpp, lab only
-static void STDMETHODCALLTYPE HookDraw(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c, UINT d) { PerfOnList(cl); if (t_inDrawer) ++t_draws; g_origDraw(cl, a, b, c, d); if (g_seqFrames.load() > 0) SeqDraw(cl); }
-static void STDMETHODCALLTYPE HookDrawIdx(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c, INT d, UINT e) { PerfOnList(cl); if (t_inDrawer) ++t_draws; g_origDrawIdx(cl, a, b, c, d, e); if (g_seqFrames.load() > 0) SeqDraw(cl); }
+void PerfOnList(void* cl); bool PerfSkipCall(void* cl); void PerfInstallListHooks(void** lv);  // perf.cpp, lab only
+static void STDMETHODCALLTYPE HookDraw(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c, UINT d) { PerfOnList(cl); if (PerfSkipCall(cl)) return; if (t_inDrawer) ++t_draws; g_origDraw(cl, a, b, c, d); if (g_seqFrames.load() > 0) SeqDraw(cl); }
+static void STDMETHODCALLTYPE HookDrawIdx(ID3D12GraphicsCommandList* cl, UINT a, UINT b, UINT c, INT d, UINT e) { PerfOnList(cl); if (PerfSkipCall(cl)) return; if (t_inDrawer) ++t_draws; g_origDrawIdx(cl, a, b, c, d, e); if (g_seqFrames.load() > 0) SeqDraw(cl); }
 
 void HudInstallHooks(void* devv, void* listv) {
   auto* dev = (ID3D12Device*)devv; auto* cl = (ID3D12GraphicsCommandList*)listv;
@@ -161,6 +161,7 @@ void HudInstallHooks(void* devv, void* listv) {
   if (b == MH_OK) b = MH_EnableHook(lv[12]);
   if (c == MH_OK) c = MH_EnableHook(lv[13]);
   if (d == MH_OK) d = MH_EnableHook(dv[20]);
+  PerfInstallListHooks(lv);
   g_hooked = a == MH_OK && d == MH_OK;
   Log("HUD hooks OMSetRenderTargets %s Draw %s DrawIndexed %s CreateRenderTargetView %s", MH_StatusToString(a), MH_StatusToString(b), MH_StatusToString(c), MH_StatusToString(d));
 }

@@ -137,6 +137,58 @@ static ID3D12GraphicsCommandList* CtxList(void* ctx) {
 // In buildid 26941194 the live context class (vtable exe+0x556F968) has a real function in the slot, exe+0x9909B0: it
 // keeps a nesting depth at ctx+0x80 and records the top levels for the engine's own profiler. The probe runs first and
 // then calls it, so the engine sees no difference.
+// 4. Pass skip test (commands "skippass" and "passcount", HANDOFF "Pass skip test"). A pass whose name holds the
+//    skip text has its draws, dispatches and ExecuteIndirects dropped on the list it records into, from its begin
+//    marker to the matching end (nested markers counted). Barriers, clears and state calls still run, so resource
+//    states stay valid; the pass's targets just keep old contents. "skippass <text> <n>" drops only the n-th time
+//    the pass begins in a frame (1 = first eye, 2 = second eye, when the pass runs once per eye). Frames are told
+//    apart by the engine's render frame counter, exe+8707668 (the one DLSS's once-a-frame guard reads).
+static std::mutex g_skipLock;
+static std::string g_skipText;                 // empty: off
+static std::atomic<int> g_skipNth{0};          // 0: every time
+struct SkipList { void* cl; int depth; };
+static SkipList g_skipLists[32];
+static std::atomic<int> g_skipActive{0};       // lists currently skipping (fast path for the draw hooks)
+static std::atomic<unsigned> g_skipDropped{0}, g_skipHits{0};
+static std::vector<uint8_t> g_skipMatch;       // per marker id: 0 unknown, 1 no, 2 yes (rebuilt on a new text)
+static uint32_t g_occFrame[4096]; static uint16_t g_occN[4096];   // per marker id: frame seen, begins in it
+static std::atomic<int> g_countFrames{0};      // passcount: frames left to count
+static uint32_t g_countFirst, g_countLast; static unsigned g_countBegins[4096]; static bool g_countDone;
+static uint32_t RenderFrame() { return *(volatile uint32_t*)(g_base + 0x8707668); }
+static void SkipBegin(void* cl, uint16_t id) {
+  std::lock_guard<std::mutex> g(g_skipLock);
+  for (auto& e : g_skipLists) if (e.cl == cl) { e.depth++; return; }   // nested pass inside a skipped one
+  if (g_skipText.empty() || id >= 4096) return;
+  if (g_skipMatch.size() <= id) g_skipMatch.resize((size_t)id + 1, 0);
+  if (!g_skipMatch[id]) {
+    const char* nm = id < g_markName.size() ? g_markName[id].c_str() : "";
+    g_skipMatch[id] = (nm[0] && strstr(nm, g_skipText.c_str())) ? 2 : 1;
+  }
+  if (g_skipMatch[id] != 2) return;
+  int nth = g_skipNth.load();
+  if (nth > 0) { uint32_t f = RenderFrame(); if (g_occFrame[id] != f) { g_occFrame[id] = f; g_occN[id] = 0; } if (++g_occN[id] != nth) return; }
+  for (auto& e : g_skipLists) if (!e.cl) { e.cl = cl; e.depth = 1; g_skipActive++; g_skipHits++; return; }
+}
+static void SkipEnd(void* cl) {
+  std::lock_guard<std::mutex> g(g_skipLock);
+  for (auto& e : g_skipLists) if (e.cl == cl) { if (--e.depth <= 0) { e.cl = nullptr; e.depth = 0; g_skipActive--; } return; }
+}
+// Called by the draw and dispatch hooks: true drops the call.
+bool PerfSkipCall(void* cl) {
+  if (g_skipActive.load(std::memory_order_relaxed) <= 0) return false;
+  std::lock_guard<std::mutex> g(g_skipLock);
+  for (auto& e : g_skipLists) if (e.cl == cl) { g_skipDropped++; return true; }
+  return false;
+}
+static void CountBegin(uint16_t id) {
+  if (g_countFrames.load(std::memory_order_relaxed) <= 0 || id >= 4096) return;
+  uint32_t f = RenderFrame();
+  std::lock_guard<std::mutex> g(g_skipLock);
+  if (!g_countFirst) g_countFirst = f + 1;               // start on a whole frame
+  if (f < g_countFirst) return;
+  if (f != g_countLast) { g_countLast = f; if (--g_countFrames <= 0) { g_countDone = true; return; } }
+  g_countBegins[id]++;
+}
 typedef uint64_t (__fastcall *MarkerFn)(void*, uint8_t, uint32_t, void*);
 static MarkerFn g_markOrig;
 static uint64_t __fastcall MarkerHook(void* ctx, uint8_t isEnd, uint32_t id, void* r9) {
@@ -144,9 +196,10 @@ static uint64_t __fastcall MarkerHook(void* ctx, uint8_t isEnd, uint32_t id, voi
   if (!g_markOn.load(std::memory_order_relaxed) || isEnd > 1) return orig ? orig(ctx, isEnd, id, r9) : 0;
   ID3D12GraphicsCommandList* cl = CtxList(ctx);
   if (!cl) { g_markNoList++; return orig ? orig(ctx, isEnd, id, r9) : 0; }
-  if (isEnd) { cl->EndEvent(); g_markEnd++; }
+  if (isEnd) { cl->EndEvent(); g_markEnd++; SkipEnd(cl); }
   else {
     char tmp[16]; const char* nm = MarkName((uint16_t)id, tmp);
+    CountBegin((uint16_t)id); SkipBegin(cl, (uint16_t)id);
     cl->BeginEvent(1 /* PIX ANSI string */, nm, (UINT)strlen(nm) + 1);
     g_markBegin++;
   }
@@ -203,6 +256,21 @@ void PerfOnList(void* cl) {
     if (vt != t_vt) { t_vt = vt; if (InImage(vt)) PatchVtable(vt); }
     if (g_listOff.load() < 0 && *(void**)cl == g_clVtbl) FindListOffset(ctx, cl);
   } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+using DispatchFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT);
+using ExecIndFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64);
+static DispatchFn g_origDispatch; static ExecIndFn g_origExecInd;
+static void STDMETHODCALLTYPE HookDispatch(ID3D12GraphicsCommandList* cl, UINT x, UINT y, UINT z) { if (PerfSkipCall(cl)) return; g_origDispatch(cl, x, y, z); }
+static void STDMETHODCALLTYPE HookExecInd(ID3D12GraphicsCommandList* cl, ID3D12CommandSignature* sg, UINT n, ID3D12Resource* a, UINT64 ao, ID3D12Resource* c, UINT64 co) { if (PerfSkipCall(cl)) return; g_origExecInd(cl, sg, n, a, ao, c, co); }
+// From hud.cpp's hook install, with the list vtable. Only when the marker probe is armed (vrlab_pix.txt).
+void PerfInstallListHooks(void** lv) {
+  if (!g_markWant || g_origDispatch) return;
+  MH_STATUS a = MH_CreateHook(lv[14], (void*)&HookDispatch, (void**)&g_origDispatch);
+  MH_STATUS b = MH_CreateHook(lv[59], (void*)&HookExecInd, (void**)&g_origExecInd);
+  if (a == MH_OK) a = MH_EnableHook(lv[14]);
+  if (b == MH_OK) b = MH_EnableHook(lv[59]);
+  Log("MARKER skip hooks Dispatch %s ExecuteIndirect %s", MH_StatusToString(a), MH_StatusToString(b));
 }
 void PerfMarkersInit() {
   if (!PerfVerOk()) return;
@@ -286,6 +354,17 @@ static void SetApplyGuarded(const SetReq& r) {
 // Game main thread, once a frame (frame hook).
 static void PerfRowsFrame();
 void PerfFrame() {
+  if (g_countDone) {
+    std::lock_guard<std::mutex> g(g_skipLock); g_countDone = false;
+    unsigned frames = g_countLast - g_countFirst; if (!frames) frames = 1;
+    FILE* f = fopen("C:/VRLab/evidence/RaymanRetoldVR/passcount.txt", "w");
+    for (int i = 0; i < 4096; i++) if (g_countBegins[i]) {
+      const char* nm = i < (int)g_markName.size() && !g_markName[i].empty() ? g_markName[i].c_str() : "?";
+      if (f) fprintf(f, "PASSCOUNT %.2f per frame | %s\n", (double)g_countBegins[i] / frames, nm);
+    }
+    if (f) fclose(f);
+    Log("PASSCOUNT written to evidence passcount.txt over %u render frames", frames);
+  }
   PerfRowsFrame();
   if (g_setListWant.exchange(0)) SetListNow();
   std::vector<SetReq> q;
@@ -303,6 +382,17 @@ bool PerfCommand(const std::string& c, const std::string& line) {
     std::string key = line.substr(pos); while (!key.empty() && (key.back() == '\r' || key.back() == '\n' || key.back() == ' ')) key.pop_back();
     { std::lock_guard<std::mutex> g(g_setLock); g_setQueue.push_back({key, v}); }
     return true;
+  }
+  if (c == "skippass") {   // skippass <text> [n] | skippass off
+    char t[200] = {}; int n = 0; sscanf(line.c_str(), "%*s %199s %d", t, &n);
+    { std::lock_guard<std::mutex> g(g_skipLock); g_skipText = (strcmp(t, "off") == 0 || !t[0]) ? std::string() : std::string(t); g_skipMatch.clear(); g_skipNth = n; }
+    Log("CMD skippass '%s' occurrence %d (dropped before this %u calls in %u passes)", t, n, g_skipDropped.exchange(0), g_skipHits.exchange(0));
+    return true;
+  }
+  if (c == "passcount") {
+    int n = 60; sscanf(line.c_str(), "%*s %d", &n);
+    std::lock_guard<std::mutex> g(g_skipLock); memset(g_countBegins, 0, sizeof g_countBegins); g_countFirst = 0; g_countLast = 0; g_countDone = false; g_countFrames = n;
+    Log("CMD passcount over %d frames", n); return true;
   }
   if (c == "markers") { int v = 1; sscanf(line.c_str(), "%*s %d", &v); g_markOn = v; Log("CMD markers %d", v); return true; }
   if (c == "perfstat") {
