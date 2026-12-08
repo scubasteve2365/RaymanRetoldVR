@@ -512,3 +512,7 @@ Ray traced lighting on, base 71.6 fps (13.96 ms): `rtdiffuse` Medium -> Off 1.73
 **Combined.** Preset F, fog off, reflection probes off, water lowest, shadows Low, Post scale 0.75: 121.3 fps (8.24 ms) against 91.5 (10.93), 25 % less GPU time. Same with ray traced lighting on: 88.5 fps against 71.5. Picture cost of each not judged (headset question).
 
 Lab notes: after `stop`, run `steamvr_off` before the next launch (already in HANDOFF). Two set_cost runs at once corrupt each other (stopping the background task did not stop its loop).
+
+## Edge scan on RigB (2026-12-08 15:38, buildid 26941194, build 19p, treehouse, eyes 3760x3264 with Steve's tangents via faketan 1.074 0.934 0.870 0.870, sharpen 0.8)
+
+Steve sees faint transparent vertical edges at about 20% and 80% (or 1/3 and 2/3) of his view. Both grabbed eyes, 4 grabs: column-mean steps and horizontal-gradient spikes only at scene edges (tree trunks, 24% and 73%, same in all grabs, follow the content); frame-to-frame change per column has no step near 18% or 82%. **No seam in the eye pictures on RigB.** So it appears only in the headset (compositor, lens, or something that needs head motion, such as DLSS history). Next: Steve takes a mod snapshot (General tab, Take snapshot) while he sees the edge, then `lab.py riga_snaps`.
