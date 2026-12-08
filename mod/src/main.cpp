@@ -48,7 +48,79 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 15 (2026-12-06)";
+static const char* kBuild = "build 16 (2026-12-08)";
+
+// Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
+// the same place in the running version: buildid 26941194 (image 0x1B9A2000, patched 2026-12-07) from re\port_pair.py,
+// re\port_settings.py and static checks (RE_NOTES "Port to 26941194"). Unknown version: RV() returns 0 and the
+// features that write game memory or hook by fixed address stay off.
+static int g_ver = -1;  // 0 = 26720422, 1 = 26941194, -1 = unknown
+struct RvPair { uint32_t a, b; };
+static const RvPair kRv[] = {
+  {0x3933BB0, 0x394E7C0},
+  {0x6062D40, 0x60843C0},
+  {0x3933150, 0x394DD60},
+  {0x3BCCD30, 0x3BE7C20},
+  {0x4072770, 0x408BE40},
+  {0x40C1C90, 0x40DB370},
+  {0x40C1D86, 0x40DB466},
+  {0x3C21340, 0x3C3C2B0},
+  {0x3BC399A, 0x3BDE88A},
+  {0x3FB9216, 0x3FD28E6},
+  {0xC76764, 0xC79354},
+  {0x4130A36, 0x4149FC6},
+  {0x4130990, 0x4149F20},
+  {0x6651B68, 0x6673208},
+  {0x87E70C0, 0x880EEC0},
+  {0x8A385B0, 0x8A60410},
+  {0x87CA6BC, 0x87F24FC},
+  {0x87CA6F0, 0x87F2530},
+  {0x87CA6E8, 0x87F2528},
+  {0x86E09E8, 0x8707668},
+  {0x8D65780, 0x8D8D5C0},
+  {0x8AA26A8, 0x8ACA508},
+  {0x8AA2738, 0x8ACA598},
+  {0x8CAA180, 0x8CD1FC0},
+  {0x8469A04, 0x8490624},
+  {0x8469A08, 0x8490628},
+  {0x8CAE4B8, 0x8CD62F8},
+  {0x8A81B81, 0x8AA99E1},
+  {0x8452850, 0x8479450},
+  {0x848AFF9, 0x84B1C19},
+  {0x8CA6899, 0x8CCE6F9},
+  {0x8CA69C0, 0x8CCE820},
+  {0x8455FC8, 0x847CBC8},
+  {0x8455F90, 0x847CB90},
+  {0x8CA6B80, 0x8CCE9E0},
+  {0x836223C, 0x8388E3C},
+  {0x8CA6750, 0x8CCE5B0},
+  {0x845C63E, 0x848323E},
+  {0x8D1CED8, 0x8D44D18},
+  {0x8D1CEF8, 0x8D44D38},
+  {0x8D1CCB0, 0x8D44AF0},
+  {0x8D1CF08, 0x8D44D48},
+  {0x8D1CF18, 0x8D44D58},
+  {0x8D1CF78, 0x8D44DB8},
+  {0x8D1CF88, 0x8D44DC8},
+  {0x8D1CF68, 0x8D44DA8},
+  {0x8D1CF98, 0x8D44DD8},
+  {0x8D1CEB8, 0x8D44CF8},
+  {0x8D1CFA8, 0x8D44DE8},
+  {0x8D1CFB8, 0x8D44DF8},
+  {0x8D1CF28, 0x8D44D68},
+  {0x8D1CFC8, 0x8D44E08},
+  {0x8D1CFD8, 0x8D44E18},
+  {0x8D1CCA0, 0x8D44AE0},
+  {0x8D1CF38, 0x8D44D78},
+  {0x8D1CF48, 0x8D44D88},
+  {0x8D1CF58, 0x8D44D98},
+  {0x8D1CFE8, 0x8D44E28}
+};
+static uint32_t RV(uint32_t old) {
+  if (g_ver == 0) return old;
+  if (g_ver == 1) for (const auto& p : kRv) if (p.a == old) return p.b;
+  return 0;
+}
 static HMODULE g_self;
 static uint8_t* g_base;
 static size_t g_imageSize;
@@ -250,11 +322,11 @@ static bool Readable(const void* p, size_t n) {
 // Returns the current state index, or -1 when it cannot be read (before the world exists).
 static int ReadGameplayState() {
   if (!g_stateOk) return -1;
-  uint8_t* P = *(uint8_t**)(g_base + 0x8A385B0);
+  uint8_t* P = *(uint8_t**)(g_base + RV(0x8A385B0));
   if (!Readable(P + 0xA8, 8)) return -1;
   uint8_t* M = *(uint8_t**)(P + 0xA8);
   if (!Readable(M, 16)) return -1;
-  uint32_t key = *(uint32_t*)(g_base + 0x87CA6BC);
+  uint32_t key = *(uint32_t*)(g_base + RV(0x87CA6BC));
   if (key == 0xFFFFFFFF) return -1;
   uint32_t n = *(uint32_t*)(M + 0x0C);
   uint8_t* entries = *(uint8_t**)M;
@@ -276,7 +348,7 @@ static int ReadGameplayState() {
 }
 static const StateDef* StateByIndex(int idx) {
   if (idx < 0) return nullptr;
-  for (auto& s : kStates) if (*(int32_t*)(g_base + s.rva + 8) == idx) return &s;
+  for (auto& s : kStates) if (*(int32_t*)(g_base + RV(s.rva) + 8) == idx) return &s;
   return nullptr;
 }
 static std::atomic<int> g_videoFrames{0};   // WebM frame uploads, counted by the hook below
@@ -319,7 +391,7 @@ static uint8_t* UiSlot(uint8_t* view) {
   // slot = *(view+0xFCB0) + frameSlot*0x4B6D0, frameSlot = *(int*)(view + 0xFCC4 + tls[0x1B1]*4), tls from gs:[0x58][*(exe+0x8D65780)]
   if (!Readable(view + 0xFCB0, 0x20)) return nullptr;
   uint8_t** tlsArr = (uint8_t**)__readgsqword(0x58);
-  uint32_t ti = *(uint32_t*)(g_base + 0x8D65780);
+  uint32_t ti = *(uint32_t*)(g_base + RV(0x8D65780));
   if (!tlsArr || ti > 4096) return nullptr;
   uint8_t* tls = tlsArr[ti];
   if (!Readable(tls + 0x1B1, 1)) return nullptr;
@@ -427,7 +499,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     }
   }
   if (g_vrOn) XrPaceWait();
-  if (g_vrOn && g_base && g_sharpen >= 0) *(float*)(g_base + 0x8CA6750) = g_sharpen;
+  if (g_vrOn && g_base && g_ver >= 0 && g_sharpen >= 0) *(float*)(g_base + RV(0x8CA6750)) = g_sharpen;
   ++g_gameFrameNo;
   { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();
@@ -611,19 +683,19 @@ static void ForceClientSize(HWND wnd, int w, int h) {
 // GAMESET: the engine's graphics settings that cost the most, read from their globals (HOOK_MAP section 5).
 static void LogGameSettings() {
   if (!g_base) return;
-  auto I = [](uint32_t rva) { return *(int32_t*)(g_base + rva); };
-  auto B = [](uint32_t rva) { return (int)*(uint8_t*)(g_base + rva); };
+  auto I = [](uint32_t rva) { return RV(rva) ? *(int32_t*)(g_base + RV(rva)) : -999; };
+  auto B = [](uint32_t rva) { return RV(rva) ? (int)*(uint8_t*)(g_base + RV(rva)) : -999; };
   Log("GAMESET upscaler quality %d mode %d (upscaler type not read: its global is not the one in the map) | framegen %d | ray reconstruction %d | reflection probes %d | AO %d | DOF %d | motion blur %d | chromatic aberration %d | bloom %d | vignette %d | vsync %d",
       I(0x8469A04), I(0x8469A08), I(0x8CAE4B8), B(0x8A81B81), I(0x8452850), B(0x848AFF9), B(0x8CA6899), B(0x8CA69C0), B(0x8455FC8), I(0x8455F90), B(0x8CA6B80), I(0x836223C));
 }
 // Phase 1 item 4: the VR-unfriendly effects off at VR start, by writing the engine setting globals (HOOK_MAP section 5).
 // Players can turn motion blur back on in the game's menu. SSR: global not resolved. Film grain: not an engine setting.
 static void EffectsOff() {
-  if (!g_base) return;
-  uint8_t* mb = (uint8_t*)(g_base + 0x8CA69C0); uint8_t* ca = (uint8_t*)(g_base + 0x8455FC8);
-  int32_t* bl = (int32_t*)(g_base + 0x8455F90); uint8_t* ao = (uint8_t*)(g_base + 0x848AFF9);
-  uint8_t* vg = (uint8_t*)(g_base + 0x8CA6B80); uint8_t* dof = (uint8_t*)(g_base + 0x8CA6899);
-  Log("FX vignette %d -> 0, depth of field %d -> 0, sharpening global reads %d / %.3f", *vg, *dof, *(int32_t*)(g_base + 0x8CA6750), *(float*)(g_base + 0x8CA6750));
+  if (!g_base || g_ver < 0) { Log("FX not changed: unknown game version"); return; }
+  uint8_t* mb = (uint8_t*)(g_base + RV(0x8CA69C0)); uint8_t* ca = (uint8_t*)(g_base + RV(0x8455FC8));
+  int32_t* bl = (int32_t*)(g_base + RV(0x8455F90)); uint8_t* ao = (uint8_t*)(g_base + RV(0x848AFF9));
+  uint8_t* vg = (uint8_t*)(g_base + RV(0x8CA6B80)); uint8_t* dof = (uint8_t*)(g_base + RV(0x8CA6899));
+  Log("FX vignette %d -> 0, depth of field %d -> 0, sharpening global reads %d / %.3f", *vg, *dof, *(int32_t*)(g_base + RV(0x8CA6750)), *(float*)(g_base + RV(0x8CA6750)));
   *vg = 0; *dof = 0;
   Log("FX VR-unfriendly effects off: motion blur %d -> 0, chromatic aberration %d -> 0, bloom %d -> 0, ambient occlusion %d -> 0 (SSR global not found, film grain not in this game)",
       *mb, *ca, *bl, *ao);
@@ -638,7 +710,9 @@ static void LogAllSettings() {
   static uint32_t last[N]; static bool have;
   std::string line; int changed = 0;
   for (int i = 0; i < N; i++) {
-    uint32_t v = *(uint32_t*)(g_base + kSettings[i].rva);
+    const uint32_t rva = g_ver == 1 ? kSettings[i].rva2 : g_ver == 0 ? kSettings[i].rva : 0;
+    if (!rva) continue;
+    uint32_t v = *(uint32_t*)(g_base + rva);
     if (have && v == last[i]) continue;
     char b[160]; float f; memcpy(&f, &v, 4);
     snprintf(b, sizeof b, "%s%s=%u/%.3g", line.empty() ? "" : " | ", kSettings[i].name, v, f);
@@ -657,7 +731,7 @@ static void LogGameSettingsIfChanged() {
   const uint32_t rv[12] = {0x8469A04, 0x8469A08, 0x8CAE4B8, 0x8A81B81, 0x8452850, 0x848AFF9, 0x8CA6899, 0x8CA69C0, 0x8455FC8, 0x8455F90, 0x8CA6B80, 0x836223C};
   const bool byte_[12] = {0, 0, 0, 1, 0, 1, 1, 1, 1, 0, 1, 0};
   int32_t now[12];
-  for (int i = 0; i < 12; i++) now[i] = byte_[i] ? *(uint8_t*)(g_base + rv[i]) : *(int32_t*)(g_base + rv[i]);
+  for (int i = 0; i < 12; i++) { uint32_t r = RV(rv[i]); now[i] = !r ? -999 : byte_[i] ? *(uint8_t*)(g_base + r) : *(int32_t*)(g_base + r); }
   if (have && !memcmp(now, last, sizeof now)) return;
   bool first = !have; have = true; memcpy(last, now, sizeof now);
   if (!first) LogGameSettings();
@@ -926,20 +1000,20 @@ static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
   int eye = -1;
   uint8_t* slot = (uint8_t*)b;
   if (slot) {
-    uint32_t tlsIdx = *(uint32_t*)(g_base + 0x8D65780);
+    uint32_t tlsIdx = *(uint32_t*)(g_base + RV(0x8D65780));
     uint8_t* t = ((uint8_t**)__readgsqword(0x58))[tlsIdx];
     if (t) { uint32_t vi = *(uint32_t*)(slot + 0xFCC4 + 4 * t[0x1B1]); uint8_t* views = *(uint8_t**)(slot + 0xFCB0); if (views) eye = *(int*)(views + (uint64_t)vi * 0x4B6D0 + 0x4B5E0); }
   }
   uint64_t r;
   static uint64_t s_state28[3]; static bool s_have28[3]; static uint8_t s_rect[3][16];
-  if (g_upLog.load() > 0) { uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20); Log("DLSSUP before eye %d frame %u last %u", eye, *(uint32_t*)(g_base + 0x86E09E8), *(uint32_t*)(cache + 0x250)); }
+  if (g_upLog.load() > 0) { uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20); Log("DLSSUP before eye %d frame %u last %u", eye, *(uint32_t*)(g_base + RV(0x86E09E8)), *(uint32_t*)(cache + 0x250)); }
   if ((eye == 1 || eye == 2) && g_dlssEyes.load()) {
     // Both eyes: the guard's "last frame" (cache+0x250) is set to the previous count when this eye was upscaled within
     // the last few counts, so neither eye's history is reset (the counter moves more than once a frame in VR, which
     // reset the left eye every frame: SLSTAT reset 112 of 112, 16:50).
     static uint32_t s_last[3];
     uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
-    uint32_t frame = *(uint32_t*)(g_base + 0x86E09E8);
+    uint32_t frame = *(uint32_t*)(g_base + RV(0x86E09E8));
     uint32_t gap = frame - s_last[eye];
     if (s_last[eye] && gap >= 1 && gap <= 4) *(uint32_t*)(cache + 0x250) = frame - 1;
     else if (eye == 2) *(uint32_t*)(cache + 0x250) = frame - 2;  // let it through, with a reset (first frame or after a pause)
@@ -956,12 +1030,12 @@ static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
     // failed. Let it through as "the next frame" (no history reset) and give it its own Streamline viewport, so DLSS
     // keeps a separate history for each eye.
     uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
-    uint32_t frame = *(uint32_t*)(g_base + 0x86E09E8);
+    uint32_t frame = *(uint32_t*)(g_base + RV(0x86E09E8));
     uint32_t oldId = *(uint32_t*)(slot + 0x20);
     *(uint32_t*)(slot + 0x20) = (uint32_t)g_dlssEyes.load();
     {
       static uint32_t s_optFrame = 0; static int s_optRc = -99;
-      int rc = SlSetOptionsFor((uint32_t)g_dlssEyes.load(), cache + 0x88, *(void**)(g_base + 0x8AA2738));  // game's slDLSSSetOptions pointer; options at cache+0x88 (exe+3934266)
+      int rc = SlSetOptionsFor((uint32_t)g_dlssEyes.load(), cache + 0x88, *(void**)(g_base + RV(0x8AA2738)));  // game's slDLSSSetOptions pointer; options at cache+0x88 (exe+3934266)
       if (rc != s_optRc || frame - s_optFrame > 600) { Log("DLSSEYE right eye options for viewport %d: %d", g_dlssEyes.load(), rc); s_optRc = rc; s_optFrame = frame; }
     }
     SlViewportOverride((uint32_t)g_dlssEyes.load());
@@ -972,7 +1046,7 @@ static uint64_t __fastcall DlssUpHook(void* a, void* b, void* c, void* d) {
   if (eye == 2 && r && g_dlssEyes.load()) g_dlssEyesOkTick = GetTickCount64();
   if ((eye == 1 || eye == 2) && g_dlssEyes.load()) { s_state28[eye] = *(uint64_t*)((uint8_t*)a + 0x28); memcpy(s_rect[eye], *(uint8_t**)((uint8_t*)a + 0x20) + 0x234, 16); s_have28[eye] = true; }
   if (g_upLog.load() > 0) { g_upLog--; uint8_t* cache = *(uint8_t**)((uint8_t*)a + 0x20);
-    Log("DLSSUP upscale eye %d frame %u last %u this+0x28 %llu -> %llu", eye, *(uint32_t*)(g_base + 0x86E09E8), *(uint32_t*)(cache + 0x250), *(unsigned long long*)((uint8_t*)a + 0x28), (unsigned long long)r); }
+    Log("DLSSUP upscale eye %d frame %u last %u this+0x28 %llu -> %llu", eye, *(uint32_t*)(g_base + RV(0x86E09E8)), *(uint32_t*)(cache + 0x250), *(unsigned long long*)((uint8_t*)a + 0x28), (unsigned long long)r); }
   return r;
 }
 // Lab probe (build 13 dev): exe+3933150 (plain code, one caller exe+406C9AA) decides whether a view gets the slot's
@@ -998,7 +1072,7 @@ static int __cdecl OptHook(const uint8_t* o, uint8_t* r) {
   return rc;
 }
 static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
-  { void** pp = (void**)(g_base + 0x8AA26A8); void* cur = *pp;
+  { void** pp = (void**)(g_base + RV(0x8AA26A8)); void* cur = *pp;
     if (cur && cur != (void*)&OptHook) { g_origOpt = (OptFn)cur; *pp = (void*)&OptHook; Log("DLSSOPT pointer exe+8AA26A8 %p swapped for the probe", cur); } }
   bool r = g_origDlssView(dlss, view);
   g_dlssViewN++; if (r) g_dlssViewTrue++;
@@ -1008,7 +1082,7 @@ static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
     uint8_t* blk = view + (int64_t)idx * 0x7570 + 0x35590;  // as exe+3933178..
     int* rr = (int*)(blk + 0x284);                           // render rect: left, top, right, bottom
     using GetFn = uint8_t*(__fastcall*)(uint8_t*);
-    uint8_t* o = ((GetFn)(g_base + 0x3BCCD30))(blk);         // output owner: rect at +0x264
+    uint8_t* o = ((GetFn)(g_base + RV(0x3BCCD30)))(blk);         // output owner: rect at +0x264
     int* orc = o ? (int*)(o + 0x264) : nullptr;
     Log("DLSSVIEW view %p index %d result %d | render %d,%d..%d,%d (%dx%d) | output %d,%d..%d,%d (%dx%d)", view, idx, (int)r,
         rr[0], rr[1], rr[2], rr[3], rr[2] - rr[0], rr[3] - rr[1], orc ? orc[0] : 0, orc ? orc[1] : 0, orc ? orc[2] : 0, orc ? orc[3] : 0, orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0);
@@ -1018,9 +1092,9 @@ static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
     if (r) s_falseN = 0;
     else if (view) { int n = s_falseN++; if (n < 6 || n % 600 == 0) {
       int idx = *(int*)(view + 0x4B5E0); uint8_t* blk = view + (int64_t)idx * 0x7570 + 0x35590; int* rr = (int*)(blk + 0x284);
-      using GetFn = uint8_t*(__fastcall*)(uint8_t*); uint8_t* o = ((GetFn)(g_base + 0x3BCCD30))(blk); int* orc = o ? (int*)(o + 0x264) : nullptr;
+      using GetFn = uint8_t*(__fastcall*)(uint8_t*); uint8_t* o = ((GetFn)(g_base + RV(0x3BCCD30)))(blk); int* orc = o ? (int*)(o + 0x264) : nullptr;
       Log("DLSSFALSE #%d index %d render %dx%d output %dx%d | game upscaler quality %d mode %d | dlss mode %d", n, idx, rr[2] - rr[0], rr[3] - rr[1],
-          orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0, *(int*)(g_base + 0x8469A04), *(int*)(g_base + 0x8469A08), g_reqMode.load()); } } }
+          orc ? orc[2] - orc[0] : 0, orc ? orc[3] - orc[1] : 0, *(int*)(g_base + RV(0x8469A04)), *(int*)(g_base + RV(0x8469A08)), g_reqMode.load()); } } }
   // Build 14: the answer is cached with the options (mode, output size, quality) and only asked again when they change,
   // so one false (a mode switch, a failed eye) kept DLSS off until the next settings change: Steve's Dynamic stretch
   // and RigB after dlsseyes 0/40. While DLSS per eye is on, a false answer clears the cached mode every 30 calls so the
@@ -1046,7 +1120,7 @@ static std::atomic<int> g_dynFix{1};  // build 14: game's Upscaler mode Dynamic 
 static void* __fastcall ScaleHook(void* scaler, float* out) {
   void* r = g_origScale(scaler, out);
   g_scaleCalls++;
-  if (out && g_vrOn.load() && g_dlssEyes.load() && g_dynFix.load() && *(int*)(g_base + 0x8469A08) == 2) {
+  if (out && g_vrOn.load() && g_dlssEyes.load() && g_dynFix.load() && *(int*)(g_base + RV(0x8469A08)) == 2) {
     // Dynamic mode moved the eye's render size out of what DLSS takes and DLSS went off (Steve's build 13 run,
     // 19:00 to 19:02:48). Hold the size DLSS asks for at the chosen mode instead (0.5 until DLSS has answered).
     g_scaleSeenX = out[0]; g_scaleSeenY = out[1];
@@ -1221,7 +1295,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "uislotfind") { unsigned off = 0x375C0; int dep = 2, span = 0x200; sscanf(line.c_str(), "%*s %x %d %x", &off, &dep, &span); g_findSpan = span; g_slotFindDepth = dep; g_slotFindOff = (int)off; }
   else if (c == "clearlog") { CaptureClearLog(arg[0] ? atoi(arg) : 1); }
   else if (c == "posetest") { float d = 0; int md = 0, lg = 8; sscanf(line.c_str(), "%*s %f %d %d", &d, &md, &lg); g_poseTestDeg = d; g_poseTestMode = md; g_poseTestLog = lg; Log("CMD pose test %.1f deg mode %d", d, md); }
-  else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + 0x8CAA180); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
+  else if (c == "uifind") { int dep = 2; unsigned off = 0xD98; sscanf(line.c_str(), "%*s %d %x", &dep, &off); uint8_t* g = *(uint8_t**)(g_base + RV(0x8CAA180)); if (g) CaptureFindRt(g + off, dep); else Log("UIFIND global UI owner is null"); }
   else if (c == "uisrc") { unsigned long long p = 0; int st = 4; sscanf(line.c_str(), "%*s %llx %d", &p, &st); CaptureSetUi((void*)p, st); }
   else if (c == "hudpanel") { int m = atoi(arg); HudSetMode(m); XrSetUiPanel(m ? 1 : 0, 0, 1.0f); }
   else if (c == "hudclear") { HudClearAlpha((float)atof(arg)); }
@@ -1346,6 +1420,8 @@ static DWORD WINAPI StartThread(void*) {
   QueryPerformanceFrequency(&g_qpf);
   MODULEINFO mi{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi, sizeof mi);
   g_imageSize = mi.SizeOfImage;
+  g_ver = g_imageSize == 0x1B224000 ? 0 : g_imageSize == 0x1B9A2000 ? 1 : -1;
+  Log("VERSION image size 0x%zX: %s", g_imageSize, g_ver == 0 ? "buildid 26720422 (addresses as in HOOK_MAP)" : g_ver == 1 ? "buildid 26941194 (ported addresses, RE_NOTES 'Port to 26941194')" : "UNKNOWN: fixed-address features off");
   char exe[MAX_PATH]; GetModuleFileNameA(nullptr, exe, MAX_PATH);
   WIN32_FILE_ATTRIBUTE_DATA fa{}; GetFileAttributesExA(exe, GetFileExInfoStandard, &fa);
   Log("EXE %s size %llu base %p image size 0x%zX steam buildid %s", exe,
@@ -1379,14 +1455,14 @@ static DWORD WINAPI StartThread(void*) {
         (unsigned)((uint8_t*)g_eyeDist - g_base), (unsigned)((uint8_t*)g_screenSize - g_base), *g_eyeDist, *g_screenSize);
   }
   if (pTick && pLimit && pStereo) {
-    g_fwSingleton = (uint8_t**)(g_base + 0x87E70C0);
-    Log("GLOBAL framework singleton at static exe+87E70C0 (no signature yet; trusted only because the signatures above sit at their HOOK_MAP addresses) now %p", *g_fwSingleton);
+    g_fwSingleton = (uint8_t**)(g_base + RV(0x87E70C0));
+    Log("GLOBAL framework singleton at static exe+%X (no signature yet; per-version address) now %p", RV(0x87E70C0), *g_fwSingleton);
   }
   {
     Sig sUv{"GCLIENT_UPDATEVIEW_CALL", "48 89 D9 48 89 FA 49 89 F0 E8 ?? ?? ?? ?? 48 89 F9 48 89 F2", 0x4392C40};
     Sig sAp{"VIEWPORT_ASPECT_APPLY", "56 57 53 48 83 EC 30 48 8B 41 40 48 8B B0 90 00 00 00 48 85 F6 0F 84 ?? ?? ?? ??", 0x45574C0};
     uint8_t* uv = FindOnce(sUv); uint8_t* ap = FindOnce(sAp);
-    g_ctrlVtbl = g_base + 0x6651B68;
+    g_ctrlVtbl = g_base + RV(0x6651B68);
     if (uv && ap) {
       void* o = nullptr; bool ok = PatchCallSite(uv + 9, (void*)&UpdViewHook, &o);
       g_origUpdView = (UpdViewFn)o; g_aspApply = (AspApplyFn)ap;
@@ -1396,12 +1472,12 @@ static DWORD WINAPI StartThread(void*) {
   {
     MH_Initialize();  // harmless if already done
     static const uint8_t kUp[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x4C, 0x89, 0xCB, 0x4D, 0x89, 0xC6, 0x49, 0x89, 0xD7, 0x48, 0x89, 0xCF};
-    uint8_t* p = g_base + 0x3933BB0;  // the bytes repeat in 3 places: checked at the vtable's address instead
-    if (memcmp(p, kUp, sizeof kUp) == 0 && *(uint8_t**)(g_base + 0x6062D40) == p) { int r1 = MH_CreateHook(p, (void*)&DlssUpHook, (void**)&g_origDlssUp), r2 = MH_EnableHook(p); Log("HOOK DLSS upscale probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS upscale probe: bytes or vtable differ, not hooked");
+    uint8_t* p = g_base + RV(0x3933BB0);  // the bytes repeat in 3 places: checked at the vtable's address instead
+    if (memcmp(p, kUp, sizeof kUp) == 0 && *(uint8_t**)(g_base + RV(0x6062D40)) == p) { int r1 = MH_CreateHook(p, (void*)&DlssUpHook, (void**)&g_origDlssUp), r2 = MH_EnableHook(p); Log("HOOK DLSS upscale probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS upscale probe: bytes or vtable differ, not hooked");
   }
   {
     static const uint8_t kDv[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x18, 0x01, 0x00, 0x00, 0x48, 0x89, 0xD3, 0x48, 0x89, 0xCF};
-    uint8_t* p = g_base + 0x3933150;
+    uint8_t* p = g_base + RV(0x3933150);
     if (memcmp(p, kDv, sizeof kDv) == 0) { int r1 = MH_CreateHook(p, (void*)&DlssViewHook, (void**)&g_origDlssView), r2 = MH_EnableHook(p); g_dlssViewLog = 8; g_optLog = 8; Log("HOOK DLSS view check probe exe+%X: %d %d", (unsigned)(p - g_base), r1, r2); } else Log("HOOK DLSS view check probe: bytes differ, not hooked");
   }
   {
@@ -1452,7 +1528,7 @@ static DWORD WINAPI StartThread(void*) {
     Sig sCur{"GPSTATE_IS_CURRENT", "E8 ?? ?? ?? ?? 48 89 C1 44 8B 05 ?? ?? ?? ?? 48 BA 19 7C 4A 7F B9 79 37 9E 49 0F AF D0 48 89 D0 48 C1 E8 20 31 D0 44 8B 49 0C 46 8D 14 4D FF FF FF FF 31 D2 41 F7 F2 48 8B 01 4B 8D 0C 49 48 8D 0C C8 4E 8D 0C 89 41 8B 14 91 4C 8D 0C 52 46 3B 04 C8 74 10 0F 1F 00 8B 14 91 4C 8D 0C 52 46 3B 04 C8 75 F3 48 63 CA 48 8D 0C 49 48 8B 44 C8 08 8B 40 28 3B 46 08 0F 94 C3", 0x1CFF5F9};
     Sig sDef{"GPSTATE_IS_DEFAULT", "E8 ?? ?? ?? ?? 8B 40 08 3B 05 ?? ?? ?? ?? 0F 94 C0 48 83 C4 28 C3", 0x43BA409};
     uint8_t* a = FindOnce(sMap); uint8_t* b = FindOnce(sCur); uint8_t* c = FindOnce(sDef);
-    g_stateOk = a && b && c && RipTarget(a + 3, a + 7) == g_base + 0x8A385B0 && RipTarget(b + 11, b + 15) == g_base + 0x87CA6BC && RipTarget(c + 10, c + 14) == g_base + 0x87CA6F0;
+    g_stateOk = a && b && c && RipTarget(a + 3, a + 7) == g_base + RV(0x8A385B0) && RipTarget(b + 11, b + 15) == g_base + RV(0x87CA6BC) && RipTarget(c + 10, c + 14) == g_base + RV(0x87CA6F0);
     Log("STATE gameplay state reader %s", g_stateOk ? "on (globals as in HOOK_MAP section 8)" : "OFF (a signature or global moved)");
     MH_Initialize();  // CaptureStart calls it again; the second call only says already initialized
     Sig sUi{"UI_ONDRAWUI_ENTRY_AREA", "48 89 D9 31 D2 E8 ?? ?? ?? ?? 44 8B B7 70 03 00 00 4D 85 F6 74 2C", 0x3FB9216};
@@ -1460,15 +1536,15 @@ static DWORD WINAPI StartThread(void*) {
     Sig sWb{"WEBM_UPDATE_FRAME", "80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32", 0x4130A36};
     Sig sRu{"UI_RENDERUI_GET_TARGET", "49 8B 4E 08 C6 44 24 20 00 48 8D 54 24 60 4C 8D 84 24 B0 00 00 00 41 B1 01 C5 F8 77 E8 ?? ?? ?? ??", 0x40C1D86};
     uint8_t* ru = FindOnce(sRu);
-    if (ru && ru - g_base == 0x40C1D86 && RipTarget(ru + 29, ru + 33) == g_base + 0x4072770) { void* f = g_base + 0x40C1C90; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderUI, (void**)&g_origRenderUI); Log("HOOK RenderUI exe+40C1C90: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (ru && ru - g_base == RV(0x40C1D86) && RipTarget(ru + 29, ru + 33) == g_base + RV(0x4072770)) { void* f = g_base + RV(0x40C1C90); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderUI, (void**)&g_origRenderUI); Log("HOOK RenderUI exe+40C1C90: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     Sig sRl{"UI_RENDER_LATE_CALL", "F6 D3 4C 8B 8C 24 70 0A 00 00 4C 8D 84 24 78 0D 00 00 80 E3 01 88 5C 24 28 48 8B 84 24 90 00 00 00 48 89 44 24 20 48 8B 8C 24 88 00 00 00 48 89 FA", 0x3BC399A};
     uint8_t* rl = FindOnce(sRl);
-    if (rl && rl - g_base == 0x3BC399A && RipTarget(rl + 0x32, rl + 0x36) == g_base + 0x3C21340) { void* f = g_base + 0x3C21340; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderLate, (void**)&g_origRenderLate); Log("HOOK RenderLate exe+3C21340: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (rl && rl - g_base == RV(0x3BC399A) && RipTarget(rl + 0x32, rl + 0x36) == g_base + RV(0x3C21340)) { void* f = g_base + RV(0x3C21340); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderLate, (void**)&g_origRenderLate); Log("HOOK RenderLate exe+3C21340: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     else Log("HOOK RenderLate not hooked (signature or call target moved)");
     uint8_t* u = FindOnce(sUi); uint8_t* s = FindOnce(sSb); uint8_t* w = FindOnce(sWb);
-    if (u && u - g_base == 0x3FB9216) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
-    if (s && s - g_base == 0xC76764) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
-    if (w && w - g_base == 0x4130A36) { void* f = g_base + 0x4130990; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookWebm, (void**)&g_origWebm); Log("HOOK video frame upload exe+4130990: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (u && u - g_base == RV(0x3FB9216)) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (s && s - g_base == RV(0xC76764)) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
+    if (w && w - g_base == RV(0x4130A36)) { void* f = g_base + RV(0x4130990); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookWebm, (void**)&g_origWebm); Log("HOOK video frame upload exe+4130990: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
   }
   CaptureStart();
   SettingsLoad();
