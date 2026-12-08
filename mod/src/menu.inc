@@ -26,6 +26,7 @@ struct Settings {
   int postScale = 0;         // DLSS output size, % of the eye (the game's Post Effects Render Resolution Scale); 0 = the game's (87.5)
   int dlssModel = 0;         // 0 the game's DLSS model (preset J), 1 the older model (preset F, faster)
   int shadows = -1, fog = -1, refl = -1, water = -1;  // the game's own settings, -1 = leave the game's value, else its list index
+  int stereo = 0;            // 0 Native (both eyes every tick), 1 Rebuilt Stereo (one eye a tick, the other rebuilt; comparison option, Steve 2026-12-08)
   int rtLight = 0;           // ray traced lighting in VR: 0 off (default, Steve 2026-12-08: ray tracing usually costs too much in VR), 1 on
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int eyeShape = 1;          // 1: the headset's own shape (Free Aspect on the game's viewport, default from build 10), 0: 16:9 eyes as in builds 4 to 9; next launch
@@ -52,6 +53,7 @@ static void SettingsLoad() {
   g_set.camLock = IniF("CameraTurnLocked12", (float)d.camLock) != 0 ? 1 : 0;
   g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
   g_set.rtLight = IniF("RayTracedLighting", (float)d.rtLight) != 0 ? 1 : 0;
+  g_set.stereo = IniF("Stereo", (float)d.stereo) != 0 ? 1 : 0;
   g_set.postScale = (int)IniF("DlssOutputSize", (float)d.postScale); g_set.dlssModel = IniF("DlssModel", (float)d.dlssModel) != 0 ? 1 : 0;
   g_set.shadows = (int)IniF("Shadows", (float)d.shadows); g_set.fog = (int)IniF("Fog", (float)d.fog); g_set.refl = (int)IniF("ReflectionProbes", (float)d.refl); g_set.water = (int)IniF("Water", (float)d.water);
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
@@ -64,7 +66,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight); IniW("Stereo", (float)g_set.stereo);
   IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water", (float)g_set.water);
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
@@ -81,6 +83,7 @@ static void SettingsApply() {
   if (g_camLock != g_set.camLock) { g_camLock = g_set.camLock; g_camLockGrab = 1; }
   g_sharpen = g_set.sharpen;
   g_rtLight = g_set.rtLight;
+  { static int applied = -1; if (applied != g_set.stereo) { applied = g_set.stereo; AltSet(g_set.stereo ? 2 : 0); } }  // only on change: lab `alteye` stays as set
   PerfRowWant(0, g_set.postScale ? g_set.postScale / 100.0 : -1); PerfRowWant(1, g_set.shadows); PerfRowWant(2, g_set.fog); PerfRowWant(3, g_set.refl); PerfRowWant(4, g_set.water);
   PerfPresetWant(g_set.dlssModel ? 6 : 0);
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
@@ -205,12 +208,12 @@ static void SnapshotStart() { CreateThread(nullptr, 0, SnapshotThread, nullptr, 
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater, rStereo };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
     {"General", {{"Game picture", kValue, rScreenMode}, {"Game HUD in 3D", kValue, rHud3d}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
     {"View", {{"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Sharpening", kValue, rSharpen}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"HUD size", kValue, rHudSize}}},
-    {"Performance", {{"Ray traced lighting", kValue, rRtLight}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Shadows", kValue, rShadows}, {"Fog", kValue, rFog}, {"Reflection probes", kValue, rRefl}, {"Water", kValue, rWater}}},
+    {"Performance", {{"Stereo", kValue, rStereo}, {"Ray traced lighting", kValue, rRtLight}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Shadows", kValue, rShadows}, {"Fog", kValue, rFog}, {"Reflection probes", kValue, rRefl}, {"Water", kValue, rWater}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
@@ -230,6 +233,7 @@ static std::string RowValue(int id) {
     case rCamLock: snprintf(b, sizeof b, "%s", g_set.camLock ? "Locked" : "With the game"); break;
     case rSharpen: snprintf(b, sizeof b, "%.1f", g_set.sharpen); break;
     case rRtLight: snprintf(b, sizeof b, "%s", g_set.rtLight ? "On" : "Off"); break;
+    case rStereo: snprintf(b, sizeof b, "%s", g_set.stereo ? "Rebuilt Stereo" : "Native"); break;
     case rPostScale: if (g_set.postScale) snprintf(b, sizeof b, "%d%%", g_set.postScale); else snprintf(b, sizeof b, "Game's (87.5%%)"); break;
     case rDlssModel: snprintf(b, sizeof b, "%s", g_set.dlssModel ? "Older (F)" : "Game's (J)"); break;
     case rShadows: snprintf(b, sizeof b, "%s", PerfLabel(kShadowV, kShadowN, 5, g_set.shadows)); break;
@@ -257,6 +261,7 @@ static std::string RowHelp(int id) {
     case rFog: return "The game's fog and light shafts. Off saves about 0.5 ms a frame on RigB. Game's leaves the game's own setting.";
     case rRefl: return "The game's reflection probes. Off saves about 0.7 ms a frame on RigB. Game's leaves the game's own setting.";
     case rWater: return "The game's water quality. Lowest saves about 0.4 ms a frame on RigB. Game's leaves the game's own setting.";
+    case rStereo: return "Native: the game draws both eyes every frame (sharpest, costs the most). Rebuilt Stereo: the game draws one eye a frame, left then right, and the other eye is rebuilt from depth for the same moment (much faster; edges of moving things can show small errors). Changes at once.";
     case rRtLight: return "The game's ray traced lighting. On: richer shading and water reflections. Off: flatter, brighter picture, about 2 ms faster per frame. Changes at once.";
     case rSharpen: return "The game's own sharpening. 0.4 is the game's default; higher looks crisper, too high adds bright edges.";
     case rWorldSize: return "How big the game world looks around you. Smaller makes it a model you look into with strong 3D, bigger makes it closer to life size with less depth. Your head moves the view by the same amount.";
@@ -410,6 +415,7 @@ static bool MenuChange(int dir, bool select) {
       case rCamLock: g_set.camLock = !g_set.camLock; break;
       case rSharpen: step(g_set.sharpen, 0.1f, 0.0f, 1.5f); break;
       case rRtLight: g_set.rtLight = !g_set.rtLight; break;
+      case rStereo: g_set.stereo = !g_set.stereo; break;
       case rPostScale: PerfCycle(g_set.postScale, kPostV, 8, dir); break;
       case rDlssModel: g_set.dlssModel = !g_set.dlssModel; break;
       case rShadows: PerfCycle(g_set.shadows, kShadowV, 5, dir); break;

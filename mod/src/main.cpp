@@ -1250,6 +1250,7 @@ static void* __fastcall EyeSetupHook(void* view, void* out, void* src, uint64_t 
 // ---------------- VR start ----------------
 // Returns the engine eye of the pair the copy belongs to (0 = both eyes drawn).
 // Rebuilt Stereo: both eyes' cameras of the pair the last eye copy belongs to.
+bool EyePairCamsAny(float cams[2][16]) { std::lock_guard<std::mutex> pl(g_pairLock); memcpy(cams, g_pairRing[g_copySeq.load() & 15].cam, sizeof(float) * 32); return true; }
 bool EyePairCams(float cams[2][16]) { std::lock_guard<std::mutex> pl(g_pairLock); const DrawnPair& d = g_pairRing[g_copySeq.load() & 15]; if (!d.eye) return false; memcpy(cams, d.cam, sizeof d.cam); return true; }
 int EyeCopyNote(int eye) {
   int pe = 0;
@@ -1386,7 +1387,8 @@ static void HandleCommand(const std::string& line) {
   else if (c == "alteye") { AltSet(atoi(arg)); }
   else if (c == "rbcap") { RbSetCap(atoi(arg)); }
   else if (c.rfind("rb", 0) == 0 && RbCommand(c, line)) {}
-  else if (c == "rbdump") { RbDumpStart(arg); }  // 1: one eye a tick (engine mono, eyes in turn)
+  else if (c == "rbdump") { RbDumpStart(arg); }
+  else if (c == "rbscore") { extern void CaptureRbScore(const char*); CaptureRbScore(arg); }  // 1: one eye a tick (engine mono, eyes in turn)
   else if (c == "aspprobe") { g_aspProbe = atoi(arg) > 0 ? atoi(arg) : 3; }
   else if (c == "aspapply") { g_aspApplyReq = 1; Log("CMD aspect apply requested"); }
   else if (c == "pace") { XrSetPace(atoi(arg)); }

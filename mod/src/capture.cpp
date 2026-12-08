@@ -22,7 +22,8 @@
 #include "hud.h"
 
 extern void Log(const char* fmt, ...);
-int AltMode(); bool EyePairCams(float cams[2][16]); bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16]); int AltCurEye(); int AltDrawEye();
+int AltMode(); bool EyePairCams(float cams[2][16]); bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16], bool writeEye);
+ID3D12Resource* RbOutTex(); ID3D12Resource* RbHeldTex(int e); bool EyePairCamsAny(float cams[2][16]); int AltCurEye(); int AltDrawEye();
 
 static ID3D12Device* g_device;
 static std::atomic<ID3D12CommandQueue*> g_queue{nullptr};
@@ -534,7 +535,7 @@ static bool MonoCopy(IDXGISwapChain* chain) {
   g_mList->ResourceBarrier(2, b);
   if (AltMode() == 2) {  // Rebuilt Stereo: the other eye rebuilt for this tick from both eyes' last pictures and depth
     float cams[2][16];
-    if (EyePairCams(cams)) RbRecord(g_mList, s, e, g_eyeTex, cams);
+    if (EyePairCams(cams)) RbRecord(g_mList, s, e, g_eyeTex, cams, true);
   }
   if (g_eyeArmed.load() > 0) {  // lab grab (snapshot): both eyes as submitted this tick, drawn and held
     g_eyeArmed = 0;
@@ -549,12 +550,41 @@ static bool MonoCopy(IDXGISwapChain* chain) {
   bb->Release();
   return true;
 }
+// Lab `rbscore <name>` (native stereo, rbcap 1): tick 1 keeps the right eye's picture, depth and camera as its held ones;
+// tick 2 rebuilds the right eye from that tick's left eye and the held right (as Rebuilt Stereo would) and saves
+// <name>_rebuilt.bmp, <name>_real.bmp (the right eye really drawn that tick) and <name>_held.bmp (plain alternate eye).
+static std::atomic<int> g_rbScoreStep{0}; static std::wstring g_rbScoreName;
+void CaptureRbScore(const char* name) { std::string n(name); g_rbScoreName = std::wstring(n.begin(), n.end()); g_rbScoreStep = 1; Log("RBSCORE armed: %s", name); }
+static void RbScoreAtPresent() {
+  int st = g_rbScoreStep.load();
+  if (!st || !g_mList || AltMode()) { if (st && !g_mList && g_device && g_queue.load()) {
+      for (auto& a : g_mAlloc) g_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&a));
+      g_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g_mAlloc[0], nullptr, IID_PPV_ARGS(&g_mList)); g_mList->Close();
+      g_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_mFence)); }
+    return; }
+  float cams[2][16];
+  if (!EyePairCamsAny(cams)) return;
+  int s = g_mSlot; g_mSlot = (g_mSlot + 1) % 3;
+  if (g_mFence->GetCompletedValue() < g_mVal[s]) { HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr); g_mFence->SetEventOnCompletion(g_mVal[s], ev); WaitForSingleObject(ev, 100); CloseHandle(ev); }
+  g_mAlloc[s]->Reset(); g_mList->Reset(g_mAlloc[s], nullptr);
+  bool ok = RbRecord(g_mList, s, st == 1 ? 1 : 0, g_eyeTex, cams, false);
+  if (ok && st == 2) {
+    GrabRecord(g_mList, RbOutTex(), D3D12_RESOURCE_STATE_COPY_SOURCE, g_rbScoreName + L"_rebuilt.bmp");
+    GrabRecord(g_mList, g_eyeTex[1], D3D12_RESOURCE_STATE_COPY_SOURCE, g_rbScoreName + L"_real.bmp");
+    GrabRecord(g_mList, RbHeldTex(1), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, g_rbScoreName + L"_held.bmp");
+    Log("RBSCORE pictures recorded");
+  }
+  g_mList->Close(); ID3D12CommandList* l = g_mList; g_origExecute(g_queue.load(), 1, &l);
+  g_mVal[s] = ++g_mNext; g_queue.load()->Signal(g_mFence, g_mVal[s]);
+  g_rbScoreStep = ok ? (st == 1 ? 2 : 0) : st;
+}
 static void OnPresent(IDXGISwapChain* chain) {
   ++g_presents;
   int idx = g_copyIndex.exchange(0);
   int eyes = g_eyeThisFrame.exchange(0);
   if (g_eyesOn.load()) {
     if (eyes == 0 && AltMode() && MonoCopy(chain)) eyes = 1;
+    if (eyes == 2 && g_rbScoreStep.load()) RbScoreAtPresent();
     if ((eyes == 2 || eyes == 1 && AltMode()) && g_eyeCallback) { ++g_eyePairs; g_eyeCallback(g_eyeTex[0], g_eyeTex[1]); }
     else ++g_eyeMissing;
   }

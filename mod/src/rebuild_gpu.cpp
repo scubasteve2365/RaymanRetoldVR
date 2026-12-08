@@ -204,7 +204,7 @@ static ID3D12RootSignature* g_root;
 static ID3D12PipelineState *g_psoClear, *g_psoSplat, *g_psoSplatOwn, *g_psoResolve;
 static ID3D12DescriptorHeap* g_heap; static UINT g_inc;
 static ID3D12Resource* g_cb; static uint8_t* g_cbMem;
-static ID3D12Resource *g_map, *g_ownMap, *g_out, *g_held[2];
+static ID3D12Resource *g_map, *g_ownMap, *g_out, *g_held[2], *g_heldD[2], *g_heldM[2];  // held picture, depth and motion of each eye
 static bool g_failed;
 static float g_heldVP[2][16], g_heldCam[2][16]; static bool g_heldOk[2];
 static float g_heldJit[2][2];
@@ -296,10 +296,14 @@ static uint32_t GapReach(const float* camA, const float* camB, const float* v2c)
 }
 
 bool RbRebuiltOk() { return g_lastOk.load(); }
+// Lab scoring: the rebuilt picture (COPY_SOURCE) and an eye's held picture (NON_PIXEL_SHADER_RESOURCE).
+ID3D12Resource* RbOutTex() { return g_out; }
+ID3D12Resource* RbHeldTex(int e) { return g_held[e]; }
 // Called from the mono eye copy at Present (alternate eye, Rebuilt Stereo), on its own command list, after the drawn eye
 // `e` was copied into eye[e] (state COPY_SOURCE). Rebuilds eye[1 - e] for this tick's cameras `cams` (camera-to-world).
 // `slot` 0..2: the caller's ring slot, free on the GPU (its fence was waited for).
-bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16]) {
+// writeEye false (lab scoring): the rebuilt picture stays in g_out.
+bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16], bool writeEye) {
   g_lastOk = false;
   int o = 1 - e;
   if (!eye[0] || !eye[1] || !g_rbValid[e] || !g_rbDepth[e]) { c_skipped++; return false; }
@@ -307,19 +311,34 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   if (FAILED(eye[e]->GetDevice(__uuidof(ID3D12Device), (void**)&dev))) return false;
   bool ok = InitGpu(dev);
   D3D12_RESOURCE_DESC cd = eye[e]->GetDesc();
-  if (ok && (!g_out || g_out->GetDesc().Width != cd.Width || g_out->GetDesc().Height != cd.Height || !g_map || g_map->GetDesc().Width != g_rbW || g_map->GetDesc().Height != g_rbH)) {
+  if (ok && (!g_out || g_out->GetDesc().Width != cd.Width || g_out->GetDesc().Height != cd.Height || !g_map || g_map->GetDesc().Width != g_rbW || g_map->GetDesc().Height != g_rbH || !g_heldD[0])) {
     g_out = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    for (int k = 0; k < 2; k++) { g_held[k] = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); g_heldOk[k] = false; }
+    for (int k = 0; k < 2; k++) {
+      g_held[k] = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); g_heldOk[k] = false;
+      D3D12_RESOURCE_DESC dd = g_rbDepth[e]->GetDesc(), md = g_rbMv[e]->GetDesc();
+      g_heldD[k] = RbTexture(dev, (UINT)dd.Width, dd.Height, dd.Format, dd.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      g_heldM[k] = RbTexture(dev, (UINT)md.Width, md.Height, md.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     g_map = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     g_ownMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     Log("REBUILD output %llux%u format %u, depth map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
   }
   dev->Release();
-  if (!ok || !g_out || !g_map || !g_ownMap || !g_held[0] || !g_held[1]) { c_skipped++; return false; }
+  if (!ok || !g_out || !g_map || !g_ownMap || !g_held[0] || !g_held[1] || !g_heldD[0] || !g_heldD[1] || !g_heldM[0] || !g_heldM[1]) { c_skipped++; return false; }
   // The drawn eye's picture becomes its held picture (source now, held for the rebuild of this eye next tick).
   RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   CaptureRawCopy(l, g_held[e], eye[e]);
   RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  // Its depth and motion too: the capture textures are rewritten at the eye's next DLSS call, which the game may record
+  // before this eye is rebuilt from them (and in native lab scoring, every tick).
+  ID3D12Resource* cp[4][2] = {{g_heldD[e], g_rbDepth[e]}, {g_heldM[e], g_rbMv[e]}};
+  for (int i = 0; i < 2; i++) {
+    RbBarrier(l, cp[i][0], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    RbBarrier(l, cp[i][1], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    CaptureRawCopy(l, cp[i][0], cp[i][1]);
+    RbBarrier(l, cp[i][0], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    RbBarrier(l, cp[i][1], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
   const float* v2c = (const float*)(g_rbConst[e] + 32);
   const float* jit = (const float*)(g_rbConst[e] + 352);
   const float* mvs = (const float*)(g_rbConst[e] + 360);
@@ -330,7 +349,7 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   if (g_heldOk[e]) memcpy(k.heldPrev, g_heldVP[e], 64); else memcpy(k.heldPrev, dstVP, 64);
   if (!Inv(srcVP, k.srcInv) || !Inv(dstVP, k.dstInv)) { c_skipped++; return false; }
   memcpy(k.srcVP, srcVP, 64); memcpy(k.dstVP, dstVP, 64);
-  bool own = g_rbOwn.load() > 0 && g_heldOk[o] && g_rbValid[o] && g_rbDepth[o] && Inv(g_heldVP[o], k.heldInv);
+  bool own = g_rbOwn.load() > 0 && g_heldOk[o] && Inv(g_heldVP[o], k.heldInv);
   if (own) memcpy(k.heldVP, g_heldVP[o], 64);
   k.own = own ? (uint32_t)g_rbOwn.load() : 0;
   k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
@@ -344,11 +363,11 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
   int he = own ? o : e;
   sv.Format = cd.Format; g_dev->CreateShaderResourceView(g_held[e], &sv, h); h.ptr += g_inc;
-  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_rbDepth[e], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_heldD[e], &sv, h); h.ptr += g_inc;
   sv.Format = cd.Format; g_dev->CreateShaderResourceView(g_held[he], &sv, h); h.ptr += g_inc;
-  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_rbDepth[he], &sv, h); h.ptr += g_inc;
-  sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_dev->CreateShaderResourceView(g_rbMv[e], &sv, h); h.ptr += g_inc;
-  g_dev->CreateShaderResourceView(g_rbMv[he], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_heldD[he], &sv, h); h.ptr += g_inc;
+  sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_dev->CreateShaderResourceView(g_heldM[e], &sv, h); h.ptr += g_inc;
+  g_dev->CreateShaderResourceView(g_heldM[he], &sv, h); h.ptr += g_inc;
   D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
   uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_map, nullptr, &uv, h); h.ptr += g_inc;
   uv.Format = cd.Format; g_dev->CreateUnorderedAccessView(g_out, nullptr, &uv, h); h.ptr += g_inc;
@@ -367,9 +386,11 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   l->ResourceBarrier(2, ub);
   l->SetPipelineState(g_psoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
   RbBarrier(l, g_out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-  CaptureRawCopy(l, eye[o], g_out);
-  RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  if (writeEye) {
+    RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    CaptureRawCopy(l, eye[o], g_out);
+    RbBarrier(l, eye[o], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  }
   // This eye's picture, depth and camera are now the held ones for the other eye's next rebuild of it.
   memcpy(g_heldVP[e], srcVP, 64); memcpy(g_heldCam[e], cams[e], 64); g_heldJit[e][0] = jit[0]; g_heldJit[e][1] = jit[1]; g_heldOk[e] = true;
   c_rebuilds++;
