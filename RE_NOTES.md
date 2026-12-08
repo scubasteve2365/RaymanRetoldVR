@@ -582,3 +582,14 @@ standards REBUILT_STEREO.md: the engine draws one eye per tick.
 
 Eye textures are made at VR start; `clientsize` after that breaks the eye copies (EnsureEyeTex refuses a size change):
 picture tests at the default size, `clientsize` only for fps.
+
+## Rebuilt Stereo step 2: depth, motion and cameras from the DLSS inputs (RigB 2026-12-08 18:00, buildid 26941194, build 21 dev)
+
+| Finding | How | Status |
+|---|---|---|
+| The game tags depth with slSetTagForFrame (one tag a call) and gives motion, input colour, output colour and type 29 as ResourceTag inputs of slEvaluateFeature (types mask 0x2000001b) | sl.cpp reads both; ResourceTag is 64 bytes with the Extent inline at +48 (the old probe read 56 and a pointer) | verified live |
+| Depth 2475x2148 R32G8X24_TYPELESS (19), DEPTH flag, state 0xC0 at the DLSS call; motion 2475x2148 R16G16_FLOAT (34), state 0xC0; extent whole texture | log REBUILD per-eye | verified live |
+| Copies per eye at each DLSS call (rebuild_cap.cpp, from Wo Long VR's rebuild.inc): 144 left + 144 right per 2 s in native | RBCAP | verified live |
+| Streamline constants per eye: cameraViewToClip [[0.969,0,0,0],[0,1,0,0],[0,0,-1e-4,1],[0,0,0.1,0]] (row vectors, reversed Z, near 0.1, far 1200), view = (right, up, +fwd) from cameraPos (left handed), jitter in pixels, mvec scale 0.5 / -0.5, depthInverted 1, cameraMotionIncluded 1 | rbdump + tools/rb_check.py | verified |
+| Matrices right: left depth put in the world and seen from the right camera matches the right eye's own depth within 1 % on 89.6 % of texels (median error 0.0002); with the cameras swapped 27.8 %; with view z = -fwd 20 % | tools/rb_check.py on rbn dump 18:00:53 | verified |
+| Eye cameras 0.210 game units apart, along the left camera's right axis (right eye on the right) | RBCAP | verified |

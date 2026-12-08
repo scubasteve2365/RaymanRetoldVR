@@ -17,6 +17,7 @@ FMT_BYTES = {19: 8, 20: 8, 39: 4, 40: 4, 41: 4, 44: 4, 45: 4}
 def load_depth(path):
     w, h, pitch, fmt = map(int, open(path + ".txt").read().split()[:4])
     raw = np.fromfile(path + ".raw", dtype=np.uint8)
+    raw = np.concatenate([raw, np.zeros(max(0, pitch * h - len(raw)), np.uint8)])
     rows = raw[: pitch * h].reshape(h, pitch)
     if fmt in (44, 45):  # R24G8: depth in the low 24 bits, unorm
         v = rows[:, : w * 4].copy().view(np.uint32) & 0xFFFFFF

@@ -50,7 +50,7 @@ void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t v
 static void DlssStat();
 static const char* kBuild = "build 21 dev (2026-12-08, Rebuilt Stereo)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
-void RbSlEye(int engineEye); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
+void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
@@ -556,6 +556,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     DlssStat();
     { char rb[200]; AltStats(rb, sizeof rb); Log("REBUILD %s", rb); }
     { char rb[256]; RbStats(rb, sizeof rb); Log("RBCAP %s", rb); }
+    { extern void RbCamStats(char*, size_t); char rb[400]; RbCamStats(rb, sizeof rb); Log("RBCAM %s", rb); }
     {
       LARGE_INTEGER end; QueryPerformanceCounter(&end); g_modTicks += end.QuadPart - post.QuadPart;
       double subMs = 0, waitMs = 0; int subN = 0; XrSubmitCost(&subMs, &waitMs, &subN);
@@ -911,6 +912,32 @@ static void OverrideEye(int eye, uint8_t* rec) {
     out[12 + c] = C[c] + k * (p[0] * R[c] + p[1] * U[c] + p[2] * B[c]);
   }
   out[3] = m[3]; out[7] = m[7]; out[11] = m[11]; out[15] = m[15];
+  // Rebuilt Stereo step 3: both eyes' cameras for this tick, the one drawn and the one that will be rebuilt, from the same
+  // head pose and game camera (pose test and fake head left out: lab only). The drawn eye's own result is checked
+  // against `out` (RBCAM self check) and, in native stereo, the other eye's against its real camera on its own call.
+  float cams[2][16];
+  for (int vv = 0; vv < 2; vv++) {
+    float dv[3] = {hp[vv][4] - g_origin[0], hp[vv][5] - g_origin[1], hp[vv][6] - g_origin[2]};
+    float pv[3] = {cy * dv[0] + sy * dv[2], dv[1], -sy * dv[0] + cy * dv[2]};
+    float tv = 0;
+    if (g_symX) { float ipd = 0; for (int i = 4; i < 7; i++) { float dd = hp[1][i] - hp[0][i]; ipd += dd * dd; } ipd = sqrtf(ipd);
+      float a = atanf(g_hudDist > 0.1f ? (ipd * 0.5f) / g_hudDist : 0.f); tv = vv == 0 ? -a : a; }
+    const float* qv = hp[vv];
+    float qtv[4] = {0, sinf(tv / 2), 0, cosf(tv / 2)};
+    float qev[4] = {qv[3] * qtv[0] + qv[0] * qtv[3] + qv[1] * qtv[2] - qv[2] * qtv[1], qv[3] * qtv[1] - qv[0] * qtv[2] + qv[1] * qtv[3] + qv[2] * qtv[0],
+                    qv[3] * qtv[2] + qv[0] * qtv[1] - qv[1] * qtv[0] + qv[2] * qtv[3], qv[3] * qtv[3] - qv[0] * qtv[0] - qv[1] * qtv[1] - qv[2] * qtv[2]};
+    float qrv[4] = {qy[3] * qev[0] + qy[0] * qev[3] + qy[1] * qev[2] - qy[2] * qev[1], qy[3] * qev[1] - qy[0] * qev[2] + qy[1] * qev[3] + qy[2] * qev[0],
+                    qy[3] * qev[2] + qy[0] * qev[1] - qy[1] * qev[0] + qy[2] * qev[3], qy[3] * qev[3] - qy[0] * qev[0] - qy[1] * qev[1] - qy[2] * qev[2]};
+    float axv[3][3]; for (int i = 0; i < 3; i++) QRot(qrv, unit[i], axv[i]);
+    for (int c = 0; c < 3; c++) {
+      cams[vv][0 + c] = axv[0][0] * R[c] + axv[0][1] * U[c] + axv[0][2] * B[c];
+      cams[vv][4 + c] = axv[1][0] * R[c] + axv[1][1] * U[c] + axv[1][2] * B[c];
+      cams[vv][8 + c] = (axv[2][0] * R[c] + axv[2][1] * U[c] + axv[2][2] * B[c]) * g_backSign;
+      cams[vv][12 + c] = C[c] + k * (pv[0] * R[c] + pv[1] * U[c] + pv[2] * B[c]);
+    }
+    cams[vv][3] = m[3]; cams[vv][7] = m[7]; cams[vv][11] = m[11]; cams[vv][15] = m[15];
+  }
+  RbNoteCams(v, out, cams);
   g_camSetTransform(rec, out);
   // The game draws its HUD, menus and videos at the same pixels in both eyes, so the views above put those pixels
   // at HUD distance (build 3 on the Pimax had them crossed). The world is drawn for exactly these views and the

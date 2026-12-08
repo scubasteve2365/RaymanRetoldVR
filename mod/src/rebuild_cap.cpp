@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <algorithm>
 
 extern void Log(const char* fmt, ...);
 int AltMode();
@@ -161,6 +162,31 @@ static void RbDumpWrite() {
     if (!fopen_s(&o, (g_rbDumpPath + "_c" + std::to_string(e) + ".bin").c_str(), "wb") && o) { fwrite(g_rbDumpConst[e], 1, 452, o); fclose(o); }
   }
   Log("REBUILD dump written: %s_*", g_rbDumpPath.c_str());
+}
+// Step 3: both eyes' cameras each tick (camera-to-world rows: right, up, back, position), from the eye camera hook.
+float g_rbCam[2][16];                       // latest prediction for each eye
+static float g_rbReal[2][16], g_rbPred1[16];
+static bool g_rbPredOk;
+static float c_rbSelfMax = 0, c_rbPredMax = 0; static uint32_t c_rbPredN = 0;
+static float MaxDiff(const float* a, const float* b) { float m = 0; for (int i = 0; i < 16; i++) m = std::max(m, fabsf(a[i] - b[i])); return m; }
+void RbNoteCams(int v, const float* out, const float cams[2][16]) {
+  c_rbSelfMax = std::max(c_rbSelfMax, MaxDiff(out, cams[v]));
+  memcpy(g_rbCam, cams, sizeof g_rbCam); memcpy(g_rbReal[v], out, 64);
+  if (v == 0) { memcpy(g_rbPred1, cams[1], 64); g_rbPredOk = true; }
+  else if (g_rbPredOk && AltMode() == 0) { c_rbPredMax = std::max(c_rbPredMax, MaxDiff(out, g_rbPred1)); c_rbPredN++; g_rbPredOk = false; }
+}
+void RbCamStats(char* out, size_t n) {
+  // The camera the mod set against the one Streamline got (cameraPos +376, up +388, right +400, fwd +412) for each eye.
+  int k = 0;
+  k += snprintf(out + k, n - k, "self %.5f | other eye predicted vs real %.5f over %u", c_rbSelfMax, c_rbPredMax, c_rbPredN);
+  for (int e = 0; e < 2 && k < (int)n; e++) {
+    const float* c = (const float*)g_rbConst[e]; const float* r = g_rbReal[e];
+    float dp = 0, dr = 0, du = 0, df = 0, dfn = 0;
+    for (int i = 0; i < 3; i++) { dp = std::max(dp, fabsf(c[94 + i] - r[12 + i])); du = std::max(du, fabsf(c[97 + i] - r[4 + i])); dr = std::max(dr, fabsf(c[100 + i] - r[i]));
+      df = std::max(df, fabsf(c[103 + i] - r[8 + i])); dfn = std::max(dfn, fabsf(c[103 + i] + r[8 + i])); }
+    k += snprintf(out + k, n - k, " | eye %d vs Streamline: pos %.4f right %.4f up %.4f fwd as row2 %.4f fwd as -row2 %.4f", e, dp, dr, du, df, dfn);
+  }
+  c_rbSelfMax = c_rbPredMax = 0; c_rbPredN = 0;
 }
 // Once a second from the stats line.
 void RbStats(char* out, size_t n) {
