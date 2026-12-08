@@ -261,7 +261,9 @@ static const char* kCvSrc =
     "float3 lin(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\n"
     "float4 ps(float4 p : SV_Position) : SV_Target { int2 q = int2(p.xy) * 2;\n"
     "  float4 c = (t.Load(int3(q, 0)) + t.Load(int3(q + int2(1, 0), 0)) + t.Load(int3(q + int2(0, 1), 0)) + t.Load(int3(q + int2(1, 1), 0))) * 0.25;\n"
-    "  return float4(SRGB ? lin(c.rgb) : c.rgb, invert ? 1 - c.a : c.a); }\n";
+    "  float a = invert ? 1 - c.a : c.a; float3 rgb = SRGB ? lin(c.rgb) : c.rgb;\n"
+    "  if (a < 0.01) return float4(0, 0, 0, 0);\n"
+    "  return float4(min(rgb, a), a); }\n";
 static bool CvSetup(ID3D12Device* dev, DXGI_FORMAT fmt) {
   if (g_cvPso && g_cvFmt == fmt) return true;
   if (g_cvFailed) return false;

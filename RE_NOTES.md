@@ -455,3 +455,10 @@ Coordinator asked for GI quality and resolution. The game's Settings screen did 
 ## Build 18: Ray traced lighting row (2026-12-08 10:07, buildid 26941194, sha256 bde6c40b0f8b3e01)
 
 Steve 2026-12-08: a mod menu row so he can weigh ray traced lighting himself. View tab "Ray traced lighting" Off/On, default Off, ini `RayTracedLighting`, writes Raytracing Enabled (26941194 rva 0x8487AD0, old 0x8460ED0) every frame while VR is on. RigB check: default Off at launch, peek 0, 86.2 to 86.5 fps at 3760x3264; row to On from the menu (keys), peek 1, ini 1; back to Off.
+
+## Steve's build 18 run and build 19 (2026-12-08)
+
+RigA 12:46 to 12:50 (`riga_20261208_125313_RaymanRetoldVR.log`, fpsVR `History_1796734013`, Pimax Dream Air 72 Hz, RT lighting Off): 72.00 fps in nearly every 2 s window, 602 of 15217 frames reprojected (4%, mostly around pause and video), fpsVR per second about 7 ms app GPU and 8 to 10 ms CPU in play. **His slow frames are gone with RT lighting off on the patched game.** He still sees (1) a twitch in the picture when turning his head and (2) faint transparent vertical edges at about 1/3 and 2/3 (or 20% and 80%) across his view.
+- Edges, lead: his HUD panel (ScreenWidth 2.6 x HudSize 0.75, 16:9 height kept on a 1880x1632 UI) is about 1.26 m wide at 1.7 m, about +-20 degrees: its sides fall near the 1/3 and 2/3 marks. RigB cannot show quads. The HUD texture's colour is 0 in empty areas (98% of pixels exactly 0); its alpha was not read (BMP has no alpha).
+- Build 19 (sha256 8ee73fc70dbec796): HudConvert writes fully clear (0,0,0,0) where coverage is under 1%, and clamps colour to coverage (premultiplied). Shader compiled live on RigB ("HUD alpha conversion pass ready").
+- Twitch: pose pairing re-checked on 26941194, paced at fakehz 72 (`tools\pairtest.sh pt19 6`): every grabbed picture matched the sign sent with it (C1..C4 checked line by line, 6 of 6 by correlation 0.97 vs 0.16). So not pairing. Open leads: DLSS per-eye motion vectors on head turns, or the world against the room-fixed HUD panel. Steve's A/B in the headset: HUD Hidden, and the game's upscaler on TAA.
