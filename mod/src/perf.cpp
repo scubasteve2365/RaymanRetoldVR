@@ -284,7 +284,9 @@ static void SetApplyGuarded(const SetReq& r) {
   __try { SetApply(r); } __except (EXCEPTION_EXECUTE_HANDLER) { Log("SET '%s': fault 0x%08lX while applying", r.key.c_str(), GetExceptionCode()); }
 }
 // Game main thread, once a frame (frame hook).
+static void PerfRowsFrame();
 void PerfFrame() {
+  PerfRowsFrame();
   if (g_setListWant.exchange(0)) SetListNow();
   std::vector<SetReq> q;
   { std::lock_guard<std::mutex> g(g_setLock); q.swap(g_setQueue); }
@@ -309,4 +311,69 @@ bool PerfCommand(const std::string& c, const std::string& line) {
     return true;
   }
   return false;
+}
+
+// ---------------- 5. Mod menu performance rows (build 20, Steve 2026-12-08) ----------------
+// Each row sets one of the game's own settings through SetApply (main thread). The game's own value is read before the
+// first change and kept in the mod's ini ([GameOriginal]), because the change may be saved in the game's settings; a
+// row back at "Game's" puts that value back. Rows: 0 Post Effects Render Resolution Scale (DLSS output size), 1 shadow
+// quality2, 2 fog, 3 reflection probes, 4 water quality.
+struct PerfRow { const char* key; const char* ini; double want = -1; double orig = -1; bool applied = false; double last = -1; };
+static PerfRow g_prow[5] = {{"Post Effects Render Resolution Scale", "PostScale"}, {"shadow quality2", "Shadows"},
+                            {"fog", "Fog"}, {"reflection probes", "ReflectionProbes"}, {"water quality", "Water"}};
+static std::mutex g_prowLock;
+static std::atomic<int> g_prowLoaded{0};
+static std::atomic<int> g_presetWant{0}, g_presetNudge{0};
+static std::string PerfIni() { return g_gameDir + "/RaymanRetoldVR.ini"; }
+static bool SetRead(const char* key, double* out) {
+  bool ok = false;
+  __try {
+    ForEachSetting([&](int, const char* k, uint8_t* w) {
+      if (ok || _stricmp(k, key)) return;
+      uint8_t* inner = *(uint8_t**)(w + 0x28); int kind = SetKind(w);
+      if (!inner || kind < 0) return;
+      *out = kind == 0 ? (double)*(uint8_t*)(inner + 0xA8) : kind == 1 ? (double)*(float*)(inner + 0xA8) : (double)*(int*)(inner + 0x168);
+      ok = true;
+    });
+  } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+  return ok;
+}
+void PerfRowWant(int i, double v) { if (i < 0 || i > 4) return; std::lock_guard<std::mutex> g(g_prowLock); g_prow[i].want = v; }
+void PerfPresetWant(int p) { if (g_presetWant.exchange(p) != p) g_presetNudge = 1; }
+static void PerfRowsFrame() {
+  if (!PerfVerOk() || !*(uint8_t**)(g_base + 0x8CD6300)) return;
+  if (!g_prowLoaded.exchange(1)) {
+    for (auto& r : g_prow) { char b[64]; GetPrivateProfileStringA("GameOriginal", r.ini, "", b, sizeof b, PerfIni().c_str()); if (b[0]) r.orig = atof(b); }
+  }
+  // DLSS model: the eyes get the preset when the game next sends its DLSS options, so nudge the output size by one
+  // step and back to make it send them now.
+  extern void SlPreset(int);
+  int pw = g_presetWant.load(); SlPreset(pw);
+  int nudge = g_presetNudge.load();
+  if (nudge) {
+    double cur = 0.875;
+    if (SetRead(g_prow[0].key, &cur)) {
+      if (nudge == 1 && g_prow[0].orig < 0 && !g_prow[0].applied) { std::lock_guard<std::mutex> g(g_prowLock); g_prow[0].orig = cur; char b[32]; snprintf(b, sizeof b, "%g", cur); WritePrivateProfileStringA("GameOriginal", g_prow[0].ini, b, PerfIni().c_str()); }
+      if (nudge == 1) { SetApplyGuarded({g_prow[0].key, cur > 0.6 ? cur - 0.05 : cur + 0.05}); g_prow[0].last = -2; g_presetNudge = 2; Log("PERFROW DLSS model %d: options resend nudge", pw); return; }
+    }
+    g_presetNudge = 0;
+  }
+  std::lock_guard<std::mutex> g(g_prowLock);
+  for (auto& r : g_prow) {
+    if (r.want >= 0 && (!r.applied || r.last != r.want)) {
+      if (r.orig < 0) {
+        double v; if (!SetRead(r.key, &v)) continue;
+        r.orig = v; char b[32]; snprintf(b, sizeof b, "%g", v); WritePrivateProfileStringA("GameOriginal", r.ini, b, PerfIni().c_str());
+        Log("PERFROW %s: game's own value %g kept", r.key, v);
+      }
+      SetApplyGuarded({r.key, r.want}); r.applied = true; r.last = r.want;
+    } else if (r.want < 0 && r.applied) {
+      if (r.orig >= 0) SetApplyGuarded({r.key, r.orig});
+      r.applied = false; r.last = -1;
+    } else if (r.want < 0 && r.last == -2 && r.orig >= 0) {  // after a nudge with the row at "Game's"
+      SetApplyGuarded({r.key, r.orig}); r.last = -1;
+    } else if (r.want < 0 && r.last == -2) {
+      r.last = -1;
+    }
+  }
 }

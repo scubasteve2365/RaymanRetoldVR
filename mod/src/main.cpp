@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 19p (build 19 + lab performance probes, 2026-12-08)";
+static const char* kBuild = "build 20 (2026-12-08)";
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
