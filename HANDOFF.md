@@ -40,6 +40,13 @@ Updated 2026-12-05. Phase: **build 6 on RigA since 2026-12-05 09:46 (deployed), 
 - **Build 1** (2026-12-04, version.dll sha256 `fbac44773fda4743...`, openxr_loader.dll `b0d0eed4e2b6aeb3...`): native stereo stage plus the basic mod menu. Menu opens with both sticks held 0.5 s or Insert; tabs General (Recenter, Resolution, Reset, Close), Stage (distance, size, Depth), Mod Menu (distance, size, height); settings in `RaymanRetoldVR.ini` in the game folder. The game reads pads through Windows.Gaming.Input (not XInput): the menu blocks it there and in raw input while open. Present: the game already asks sync interval 0, the mod forces 0 in VR anyway. RigB lab run (title, intro cinematic, prologue at fakehz 72): 72.00 fps in 53 of 80 two-second windows, 71.5 to 72.0 in the rest, speed 0.994 to 1.004, one 28.9 ms and one 18.5 ms frame in about 3 minutes. Log `C:\VRLab\evidence\RaymanRetoldVR\2026-12-04\2026-12-04_build1_lab.log`. Saves untouched.
 - Not verified on RigB (its Headset Window shows no quads): the menu and stage quads as seen in a headset, menu on top of the stage, comfort and scale.
 - Next: Steve's headset test of build 1 (the performance gate). Then `riga_logs` and `riga_fpsvr`.
+## Performance pass (2026-12-08, lab build 19p, sha256 c20f199472b9afa70ee8f4c34fdbe0da2d0563a6f50c92698dac8eab7a897966, RigB only)
+
+- Full numbers: RE_NOTES.md "Performance pass". No single wasteful pass found. At Steve's eye size on the 4090: DLSS for both eyes 3.0 ms, everything the engine draws about 8 ms, ray traced lighting 3 ms more.
+- New lab tools: `set <value> <key>` and `setlist` (the game's own settings path, works live), `slskip`, `dlsspreset`, `rtlight`, `dlssforce -1`, GPU pass names in PIX (`vrlab_pix.txt`), engine options by `vrlab_opts.txt`, `tools\set_cost.sh`, `tools\pix_markers.py`. All inert without a lab command or lab file.
+- Candidate menu rows for the build thread, with what they save on RigB: DLSS output size (the game's "Post Effects Render Resolution Scale", 0.875 now; 0.5 saves 1.8 ms), DLSS model J -> F 0.76 ms, shadows Medium -> Off 1.0 ms, reflection probes off 0.7 ms, fog off 0.5 ms, water lowest 0.4 ms. All together with scale 0.75 and shadows Low: 91.5 -> 121 fps (ray tracing off), 71.5 -> 88.5 (on). Needs Steve's eyes for the picture cost.
+- RigB's game folder holds build 19p (build 19 plus the probes). RigA still has build 19.
+
 ## How to launch on RigB
 
 1. `py -3.12 C:\VRLab\games\RaymanRetoldVR\tools\launch.py` (runs the Steam check, logs it to `C:\VRLab\evidence\RaymanRetoldVR\steam_state.log`, then `lab.py RaymanRetoldVR launch`).

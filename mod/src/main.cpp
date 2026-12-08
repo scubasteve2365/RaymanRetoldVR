@@ -48,7 +48,8 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 19 (2026-12-08)";
+static const char* kBuild = "build 19p (build 19 + lab performance probes, 2026-12-08)";
+void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
 // the same place in the running version: buildid 26941194 (image 0x1B9A2000, patched 2026-12-07) from re\port_pair.py,
@@ -123,9 +124,9 @@ static uint32_t RV(uint32_t old) {
   return 0;
 }
 static HMODULE g_self;
-static uint8_t* g_base;
-static size_t g_imageSize;
-static std::string g_gameDir;
+uint8_t* g_base;
+size_t g_imageSize;
+std::string g_gameDir;
 static FILE* g_log;
 static CRITICAL_SECTION g_logLock;
 
@@ -513,6 +514,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   if (g_eyeWriteOn && g_eyeDist) *g_eyeDist = g_eyeWrite;
   if (g_scrWriteOn && g_screenSize) *g_screenSize = g_scrWrite;
   ApplyPokes();
+  PerfFrame();
   LARGE_INTEGER pre; QueryPerformanceCounter(&pre); g_modTicks += pre.QuadPart - now.QuadPart;
 
   uint64_t r = g_origFrame(appv, a2, a3, a4);
@@ -1106,7 +1108,8 @@ static bool __fastcall DlssViewHook(void* dlss, uint8_t* view) {
     if (cache) { int m = *(int*)(cache + 0x100); if (m >= 0 && m < 8) g_reqMode = m;
       static std::atomic<int> s_retry{0};
       if (!r && g_dlssEyes.load() && (s_retry++ % 30) == 29) { *(int*)(cache + 0x100) = -1; static std::atomic<int> s_rlog{0}; if (s_rlog++ < 20) Log("DLSSRETRY cached DLSS answer was false: asking again"); } } }
-  if (!r && g_dlssForce.load()) r = true;
+  if (!r && g_dlssForce.load() > 0) r = true;
+  if (g_dlssForce.load() < 0) r = false;   // lab: -1 answers false, the game then uses its own upscaler at the same sizes (cost of DLSS itself)
   return r;
 }
 static void DlssStat() { int n = g_dlssViewN.exchange(0), t = g_dlssViewTrue.exchange(0), u = g_dlssUpN.load(); Log("DLSSSTAT view check calls %d true %d | upscale calls so far %d", n, t, u); }
@@ -1390,6 +1393,10 @@ static void HandleCommand(const std::string& line) {
     Log("CMD unpoke %s (%zu left)", arg, g_pokes.size());
   }
   else if (c == "stopwrites") { g_stereoWrite = -1; g_eyeWriteOn = 0; g_scrWriteOn = 0; Log("CMD stereo writes stopped"); }
+  else if (c == "slskip") { extern void SlEvalSkip(int); SlEvalSkip(atoi(arg)); Log("CMD skip the DLSS upscale call: %d (lab, picture is wrong while on)", atoi(arg)); }
+  else if (c == "dlsspreset") { extern void SlPreset(int); SlPreset(atoi(arg)); Log("CMD DLSS model preset for both eyes: %d (0 the game's, -1 log only; lab)", atoi(arg)); }
+  else if (c == "rtlight") { g_rtLight = atoi(arg); Log("CMD rtlight %d (-1 the game's, 0 off, 1 on; lab, not saved)", (int)g_rtLight); }
+  else if (PerfCommand(c, line)) {}
   else Log("CMD unknown: %s", line.c_str());
 }
 
@@ -1429,6 +1436,9 @@ static std::string ReadBuildId() {
 }
 
 static DWORD WINAPI StartThread(void*) {
+  { MODULEINFO mi0{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi0, sizeof mi0); g_imageSize = mi0.SizeOfImage; }
+  PerfEarly();        // lab only: forced engine options (vrlab_opts.txt), must be in place before the engine reads them
+  PerfMarkersInit();  // lab only: engine GPU markers for PIX (vrlab_pix.txt)
   // Lab only (RigB): PIX's GPU capture layer must be in the process before the game makes its D3D12 device.
   // On when the game folder holds vrlab_pix.txt (Rift Apart VR's method, its RE_NOTES "PIX on RigB").
   if (GetFileAttributesA((g_gameDir + "/vrlab_pix.txt").c_str()) != INVALID_FILE_ATTRIBUTES) {

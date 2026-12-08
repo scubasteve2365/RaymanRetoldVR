@@ -470,3 +470,45 @@ RigA 12:46 to 12:50 (`riga_20261208_125313_RaymanRetoldVR.log`, fpsVR `History_1
 - Mod menu open costs a lot: on RigB 86 -> 67 fps with the menu open (build 18 check). Not looked into yet.
 - Eye views from his log: no cant, tangents left eye 1.074 / 0.934, up/down 0.870. The view borders sit at about 4% and 96% of the combined view, so the edges at about 20% and 80% are not the eye borders. Seam scan on RigB not done: the 13:30 launch hit Steam's "logged in on another computer already playing fpsVR" dialog (Steve on RigA); Cancel clicked, stopped.
 - FABLE_PERF_BRIEF.md written for a Fable performance pass (Steve's suggestion 2026-12-08).
+
+## Performance pass (RigB 2026-12-08 14:09 to 15:32, buildid 26941194, exe sha256 4716c421..., lab build 19p sha256 c20f199472b9afa70ee8f4c34fdbe0da2d0563a6f50c92698dac8eab7a897966)
+
+Question (Steve): why does the game cost more GPU time than its picture suggests. Scene for every number: treehouse hub, standing still, lab slot 2, both eyes 3760x3264, Upscaling DLSS Balanced, pace 0, fps 300, RTX 4090, GPU at 95 to 96 % (GPU bound). Lab probes are in `mod\src\perf.cpp` (only for image size 0x1B9A2000) plus small switches in `main.cpp` and `sl.cpp`. All verified live unless marked static.
+
+**Answer.** No single wasteful pass. The frame is 10.9 ms (91 fps) with ray traced lighting off:
+
+| Part | ms per frame | How measured |
+|---|---|---|
+| DLSS upscale, both eyes (output 3290x2856 each, preset J) | 3.0 | `slskip 1` (upscale call skipped): 91.4 -> 125.4 fps, twice |
+| Everything the engine draws, both eyes | about 8.0 | the rest; PIX replay with all work on one queue sums to 8.6 |
+| Ray traced lighting, when on | 3.0 more | 91.5 -> 71.5 fps (mod global off/on) |
+
+The engine part is many small passes, each run once per eye. The largest named ones for both eyes (PIX replay, async compute off): depth prepass 0.79 ms (2118 draws), G-buffer 0.69 (2156 draws), fog volume 0.61 + distant scattering 0.18, tone map and composite at full eye size 0.42, deferred light 0.49, post G-buffer 0.44, water 0.35 + waves 0.22, TAA slot 0.25, UI blend 0.24, resolved shadows 0.20. The "13-dispatch quarter-size chain" of the earlier capture is `Gfx_RenderTargets::ComputeQuarterDepth_Multipurpose` (10 dispatches per frame, small). The work on the async queue is the compute part of the same list (quarter depth, water waves, resolved shadows, fog volume, particle light volume); with it on one queue nothing new or large appears.
+
+**Engine command line options (static + live).** Option objects are 24-byte globals {u32 id, registry*, bool default}; bool getter exe+0x351E70 (plain code, head `56 57 53 48 83 EC 70 48 89 CE 8B 11`). 332 options listed in `docs\options_26941194.txt`. Device caps: caps+0x8E async compute, +0x8F secondary async compute. Lab file `vrlab_opts.txt` in the game folder (one option name per line) makes the getter answer true (log `OPT -name read`). `-noasynchcompute` live: game runs, 84 to 85 fps against 86 to 91 with it on, so async compute is not the problem and turning it off does not help. The `pix` option has no readers.
+
+**GPU markers (live).** The render context's vtable is exe+0x556F968 (not 0x556F640 as first read statically). Slot 0x378 is exe+0x9909B0, the engine's own marker function: `(ctx, isEnd 0/1, u16 id)`, depth at ctx+0x80, records the top levels through exe+0x98A070. Marker names: table at [exe+0x873DCF0]+0x11F8, 2011 buckets x 16 bytes, entry {next, hash@8, id16@0xC, len16@0xE, text@0x10}; 815 names in `docs\markers_26941194.txt`. ctx = *(tls+0x1AC8), tls slot index at exe+0x8D8D5C0; ctx+0x1EE0 (also +0x1EC0..0x1ED8) holds the ID3D12GraphicsCommandList being recorded. The probe swaps the vtable slot (data, not code), sends BeginEvent/EndEvent to the list and calls the original; armed only when `vrlab_pix.txt` exists. About 570 marker pairs per frame. `pixcapture 1 <name>`, then `pixtool save-event-list`, then `tools\pix_markers.py <csv> [depth] [min ms]` gives time per named pass. Replay oddities: one ResourceBarrier and one Dispatch showed 16.7 ms each (one 60 Hz period, a replay stall), left out of the sums; DLSS is not in the replay.
+
+**Settings, the game's own way (live).** Registry M = *(exe+0x8CD6300); maps at M+0x80 + i*24 (0 display, 1 graphics); entry 24 bytes {SSO key, wrapper* +0x10}; wrapper vtables bool exe+0x649BFE8, float exe+0x649C048, enum exe+0x649C0A8; inner property at wrapper+0x28 (bool/float value at +0xA8, enum index +0x168, count +0x118, names +0x110); set through inner vfunc 0x1A0 (bool) / 0x1E0 (float) / exe+0x3E3C370 (enum), then wrapper vfunc 0x38 (the apply callback), on the main thread. Commands: `setlist` (writes evidence\setlist.txt, 155 settings; RigB's values in `docs\settings_26941194_rigb.txt`), `set <value> <key>`. Earlier global pokes mostly did nothing; this path changes the picture and the frame rate at once. All values were put back and checked by diff after each sweep.
+
+Cost sweep, ray traced lighting off, base 86 fps (11.6 ms) in that launch (`tools\set_cost.sh`, 8.5 s per reading):
+
+| Setting (key) | Change | ms saved |
+|---|---|---|
+| Post Effects Render Resolution Scale | 0.875 -> 0.5 | 1.82 (this is DLSS's output size: 3290x2856 = 0.875 x eye; 1.0 costs 0.67 more) |
+| shadow quality2 | Medium -> Off | 0.98 (Medium -> Low 0.21) |
+| reflection probes | Raytraced -> Off | 0.73 (LightProbe and Baked cost 11 to 12 ms MORE: never pick them) |
+| fog | Medium -> Off | 0.52 |
+| water quality | Medium -> Lowest | 0.39 |
+| dof2, bloom, max anisotropy, vrs 0 | to lowest | 0.2 to 0.26 each |
+| everything else (39 keys: clouds, sss4, spot shadows, particles, vegetation, microdetail, scatter, tessellation, taa, half precision, local exposure, lod tier, glare, vista, parallax, ...) | to lowest | under 0.15, noise |
+
+Upscaler quality (`scaleQuality`): Balanced -> Performance 0.73 ms, -> Quality costs 0.87. Ultra Performance: the game's DLSS check answers false at that size (log DLSSFALSE) and the frame rate jumps to 147, not a usable mode yet. `dlssforce -1` (check forced false) at Balanced: 67.8 fps, slower than DLSS. TAA, FSR3, XeSS in place of DLSS: 74, 67, 66 fps, all slower.
+
+Ray traced lighting on, base 71.6 fps (13.96 ms): `rtdiffuse` Medium -> Off 1.73 ms (-> Very Low 1.35), `rtdiffuseRes` Medium -> Very Low 1.00, `diffuseDenoiser` MSD -> none costs 1.26 more, `rtenabled` setting 0.15 (the mod's global does the real switch), sun shadows, direct denoiser, probe quality, probes per update, BVH quality: under 0.1.
+
+**DLSS model.** The game asks for preset J (10) in every mode, F (6) in Ultra Performance (options at cache+0x88: dlaa +60, quality +64, balanced +68, performance +72, ultra performance +76, ultra quality +80). `dlsspreset n` sends both viewports (8 and the mod's) the game's options with every preset field set to n: E or F (older model) 98.2 fps, saves 0.76 ms; K, L, M same as J. Not verified that viewport 8 keeps the override when the game next sends its own options.
+
+**Combined.** Preset F, fog off, reflection probes off, water lowest, shadows Low, Post scale 0.75: 121.3 fps (8.24 ms) against 91.5 (10.93), 25 % less GPU time. Same with ray traced lighting on: 88.5 fps against 71.5. Picture cost of each not judged (headset question).
+
+Lab notes: after `stop`, run `steamvr_off` before the next launch (already in HANDOFF). Two set_cost runs at once corrupt each other (stopping the background task did not stop its loop).

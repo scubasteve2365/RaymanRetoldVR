@@ -39,12 +39,16 @@ static uint32_t g_vpMask;               // viewports seen (bit per id < 32)
 static char g_tagLast[16][128];         // last tag line per buffer type (0..15)
 static float g_jit[2][2];               // last jitter per viewport 0/1
 static int g_lastEvalResult;
+static std::atomic<int> g_evalSkip{0};
+void SlEvalSkip(int on) { g_evalSkip = on; }
 // Per-eye DLSS (build 13): while the right eye's upscale runs, every Streamline call it makes is sent to this viewport
 // instead (0 = off). The ViewportHandle type id is learned from the first slSetConstants call.
 static std::atomic<uint32_t> g_vpOverride{0};
 static uint8_t g_vpHdr[32]; static std::atomic<bool> g_vpTypeKnown{false};  // header (next, type id, version) of a real ViewportHandle
 static std::atomic<uint32_t> g_ovrN{0};
 static std::atomic<int> g_eyeResetFix{1}; static std::atomic<uint64_t> g_ovrTick{0}; static std::atomic<uint8_t> g_lastReset2{1}; static std::atomic<uint32_t> g_resetFixed{0};
+static std::atomic<int> g_presetOvr{0};
+void SlPreset(int n) { g_presetOvr = n; }
 void SlEyeResetFix(int on) { g_eyeResetFix = on; }
 void SlViewportOverride(uint32_t vp) { g_vpOverride = vp; if (vp) g_ovrTick = GetTickCount64(); }
 // slDLSSSetOptions(viewport, options) for our own viewport, with the game's current options (the game calls it only
@@ -52,6 +56,21 @@ void SlViewportOverride(uint32_t vp) { g_vpOverride = vp; if (vp) g_ovrTick = Ge
 int SlSetOptionsFor(uint32_t vp, const void* options, void* fn) {
   if (!fn || !g_vpTypeKnown.load() || !Readable(options, 64)) return -1;
   uint8_t vh[40]; memcpy(vh, g_vpHdr, 32); *(uint32_t*)(vh + 32) = vp; *(uint32_t*)(vh + 36) = 0;
+  // Lab (perf pass): dlsspreset n sends both eyes the game's options with every DLSS model preset field set to n
+  // (DLSSOptions, Streamline 2.x: dlaa +60, quality +64, balanced +68, performance +72, ultra performance +76, ultra
+  // quality +80; 0 default, 5 E, 6 F, 10 J, 11 K, 12 L, 13 M). -1 logs the game's own values once.
+  int pv = g_presetOvr.load();
+  if (pv != 0 && Readable(options, 128)) {
+    const uint32_t* o = (const uint32_t*)options;
+    static int s_logged = 0; if (s_logged != pv) { s_logged = pv; Log("DLSSPRESET game options: mode %u output %ux%u presets dlaa %u quality %u balanced %u performance %u ultraperf %u ultraquality %u | override %d", o[8], o[9], o[10], o[15], o[16], o[17], o[18], o[19], o[20], pv); }
+    if (pv > 0) {
+      alignas(8) uint8_t cp[128]; memcpy(cp, options, 128);
+      for (int k = 15; k <= 20; k++) ((uint32_t*)cp)[k] = (uint32_t)pv;
+      uint8_t v8[40]; memcpy(v8, vh, 40); *(uint32_t*)(v8 + 32) = 8;
+      ((int(__cdecl*)(const void*, const void*))fn)(v8, cp);
+      return ((int(__cdecl*)(const void*, const void*))fn)(vh, cp);
+    }
+  }
   return ((int(__cdecl*)(const void*, const void*))fn)(vh, options);
 }
 // Returns a pointer to use instead of vh: a copy with the value replaced when the override is on.
@@ -74,7 +93,8 @@ static int __cdecl HookEval(uint32_t feature, const void* frame, const void** in
       if (g_vpTypeKnown.load() && Readable(in2[i], 40) && memcmp((const uint8_t*)in2[i] + 8, g_vpHdr + 8, 16) == 0) { in2[i] = Ovr(in2[i], vb); evp = ViewportOf(in2[i]); }
     inputs = in2;
   }
-  int r = g_origEval(feature, frame, inputs, n, cmd);
+  // Lab (perf pass): slskip 1 answers "done" without running the upscale, so the frame rate difference is DLSS's own GPU cost.
+  int r = (g_evalSkip.load() && feature == 0) ? 0 : g_origEval(feature, frame, inputs, n, cmd);
   uint32_t vp = 0xFFFFFFFFu;
   for (uint32_t i = 0; i < n && i < 8 && Readable(inputs, 8 * (i + 1)); i++)
     if (Readable(inputs[i], 36)) { const uint8_t* b = (const uint8_t*)inputs[i]; if (vp == 0xFFFFFFFFu) vp = *(const uint32_t*)(b + 32); }

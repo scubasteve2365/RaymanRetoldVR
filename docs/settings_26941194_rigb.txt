@@ -1,0 +1,155 @@
+SETTING map 0 | scaleType | enum | 5 | of 7: [0] Off [1] TAA [2] FSR [3] FSR3 [4] XeSS [5] DLSS [6] PSSR
+SETTING map 0 | frameGenerationType | enum | 0 | of 5: [0] Off [1] FSR [2] FSR3 [3] XeSS [4] DLSS
+SETTING map 0 | frameGenerationMode | enum | 0 | of 4: [0] 2x [1] 3x [2] 4x [3] 
+SETTING map 0 | rayReconstruction | bool | 0
+SETTING map 0 | scaleQuality | enum | 2 | of 6: [0] Ultra Performance [1] Performance [2] Balanced [3] Quality [4] Ultra Quality [5] Native AA
+SETTING map 0 | scaleMode | enum | 1 | of 4: [0] Off [1] Fixed [2] Biased [3] Dynamic (Console)
+SETTING map 0 | fsrVersion | enum | 0 | of 2: [0] 3.1.4 [1] 2.3.3
+SETTING map 0 | brightness2 | float | 0 | min -1 max 1
+SETTING map 0 | contrast2 | float | 0.5 | min -1 max 1
+SETTING map 0 | hdr peak | float | 1000 | min 100 max 5000
+SETTING map 0 | hdr UI peak | float | 400 | min 100 max 1000
+SETTING map 0 | enableOutputCalibration2 | bool | 0
+SETTING map 0 | sdr transfer function | enum | 0 | of 4: [0] sRGB (w/Mismatch Correction) [1] sRGB [2] Gamma 2.2 [3] Gamma 2.4
+SETTING map 0 | presentInterval | enum | 0 | of 5: [0] Off [1] On [2] On, Half-Rate [3] On, Third-Rate [4] On, Quarter-Rate
+SETTING map 0 | enableVrr | bool | 0
+SETTING map 0 | reduceLatency | bool | 0
+SETTING map 0 | allowedTearing | float | 0 | min 0 max 1
+SETTING map 0 | maxFramerate | bool | 1
+SETTING map 0 | customFPSLimit | float | 60 | min 20 max 300
+SETTING map 0 | minViewportHeight | float | 430 | min 0 max 2160
+SETTING map 0 | nvReflex | enum | 0 | of 3: [0] Off [1] On [2] On + Boost
+SETTING map 1 | taa | enum | 2 | of 4: [0] Stabilization [1] Supersampling Low [2] Supersampling Medium [3] Supersampling Ultra
+SETTING map 1 | sharpen2 | float | 0.7 | min 0 max 1
+SETTING map 1 | vrs | float | 1 | min 0 max 1
+SETTING map 1 | 24/8 bit depth-stencil | bool | 0
+SETTING map 1 | shaderQuality | enum | 1 | of 2: [0] Low [1] High
+SETTING map 1 | sm2LightingQuality | enum | 2 | of 3: [0] Low [1] LowWithExtendedMaterials [2] High
+SETTING map 1 | half precision mode | enum | 0 | of 3: [0] Off [1] Deferred + Scattering [2] Scattering only
+SETTING map 1 | distant shadows | bool | 0
+SETTING map 1 | terrain occlusion2 | bool | 0
+SETTING map 1 | cloud shadows | bool | 1
+SETTING map 1 | shadow proxies | bool | 0
+SETTING map 1 | shadow quality2 | enum | 4 | of 7: [0] Off [1] Low [2] Simple Shadow Filter [3] Medium-Quarter [4] Medium [5] High [6] Very high
+SETTING map 1 | use variable csm penumbra | bool | 0
+SETTING map 1 | shadow distance | float | 300 | min 10 max 300
+SETTING map 1 | use dynamic csm | bool | 0
+SETTING map 1 | ShadowMap DiskRadiusScale | float | 1 | min 0.01 max 5
+SETTING map 1 | num shadow cascades | enum | 0 | of 3: [0] 4 cascades [1] 5 cascades [2] 6 cascades
+SETTING map 1 | num penumbra shadow cascades | enum | 1 | of 6: [0] 1 cascade [1] 2 cascades [2] 3 cascades [3] 4 cascades [4] 5 cascades [5] 6 cascades
+SETTING map 1 | shadow cascade log distribution | float | 0.96 | min 0 max 2
+SETTING map 1 | allow shadowcasting outside light layer0 | bool | 1
+SETTING map 1 | directional shadows mode | enum | 1 | of 2: [0] Allow Deactivation [1] Full
+SETTING map 1 | sun shadow bit depth | enum | 3 | of 4: [0] 16 Bit [1] 32 Bit [2] 24/8 Bit [3] 32/8 Bit
+SETTING map 1 | local shadows bit depth | enum | 3 | of 4: [0] 16 Bit [1] 32 Bit [2] 24/8 Bit [3] 32/8 Bit
+SETTING map 1 | sun shadow filter | enum | 1 | of 6: [0] PCF 2x2 [1] 4 Tap Randomized [2] Edge Tap Smoothing [3] Software PCF 2x2 [4] Poisson disk [5] DPCF
+SETTING map 1 | local shadow filter | enum | 1 | of 6: [0] PCF 2x2 [1] 4 Tap Randomized [2] Edge Tap Smoothing [3] Software PCF 2x2 [4] Poisson disk [5] DPCF
+SETTING map 1 | force low quality RT shadow filter | bool | 0
+SETTING map 1 | num spot shadows | enum | 2 | of 6: [0] Off [1] 6 [2] 8 [3] 12 [4] 16 [5] 25
+SETTING map 1 | spot shadow resolution | enum | 1 | of 5: [0] 256 [1] 512 [2] 1024 [3] 2048 [4] 4096
+SETTING map 1 | ss shadows2 | enum | 0 | of 4: [0] Off [1] Sun Low [2] All Low [3] All High
+SETTING map 1 | projected textures resolution | enum | 1 | of 3: [0] 128 [1] 256 [2] 512
+SETTING map 1 | impostor textures resolution | enum | 1 | of 6: [0] 128 [1] 256 [2] 512 [3] 1024 [4] 2048 [5] 4096
+SETTING map 1 | impostor mip0 cache size | enum | 1 | of 3: [0] 8 [1] 16 [2] 32
+SETTING map 1 | enable impostor depth | bool | 1
+SETTING map 1 | terrain tessellation quality | enum | 1 | of 4: [0] Low [1] Medium [2] High [3] Ultra
+SETTING map 1 | terrain texture lod | float | 400 | min 50 max 400
+SETTING map 1 | terrain texture quality | enum | 2 | of 3: [0] Low [1] Medium [2] High
+SETTING map 1 | terrain support distant grass noise | bool | 0
+SETTING map 1 | terrain support slope displacement | bool | 0
+SETTING map 1 | terrain support props blend | bool | 0
+SETTING map 1 | terrain vertex normals | bool | 0
+SETTING map 1 | destruction quality | enum | 1 | of 3: [0] Low [1] Medium [2] High
+SETTING map 1 | water quality | enum | 3 | of 6: [0] Lowest [1] Very Low [2] Low [3] Medium [4] High [5] Ultra
+SETTING map 1 | max anisotropy | enum | 4 | of 5: [0] 1x [1] 2x [2] 4x [3] 8x [4] 16x
+SETTING map 1 | anisotropy quality | float | 0 | min 0 max 1
+SETTING map 1 | ssao quality 3 | enum | 0 | of 5: [0] Off [1] Low [2] Medium [3] High [4] Very High
+SETTING map 1 | lod presets tier | enum | 0 | of 2: [0] Default [1] Low
+SETTING map 1 | object detail | float | 0 | min -2 max 2
+SETTING map 1 | character detail | float | 0.5 | min -2 max 2
+SETTING map 1 | streamer memory fraction | float | 0.75 | min 0.05 max 0.95
+SETTING map 1 | streamer dedicated budget | float | 64 | min 64 max 5120
+SETTING map 1 | extra streaming distance | float | 0 | min 0 max 1
+SETTING map 1 | snow particles quality | enum | 3 | of 4: [0] Off [1] Low [2] Medium [3] High
+SETTING map 1 | snow particles wind | bool | 0
+SETTING map 1 | wind volume resolution | enum | 1 | of 5: [0] 256 [1] 512 [2] 1024 [3] 2048 [4] 4096
+SETTING map 1 | wind volume pixels per meter | float | 1 | min 1 max 100
+SETTING map 1 | particle quality | enum | 2 | of 5: [0] Very Low [1] Low [2] Medium [3] High [4] Ultra
+SETTING map 1 | vegetation quality | enum | 1 | of 3: [0] Low [1] Medium [2] High
+SETTING map 1 | microdetail quality | enum | 1 | of 4: [0] Low [1] Medium [2] High [3] Ultra
+SETTING map 1 | Post Effects Upscale Mode | enum | 2 | of 4: [0] Bilinear [1] Bicubic [2] Lanczos [3] SnapdragonSuperresolution
+SETTING map 1 | Post Effects Render Resolution Scale | float | 0.875 | min 0.5 max 1
+SETTING map 1 | bloom | enum | 3 | of 5: [0] Off [1] Low [2] Medium [3] High [4] Ultra
+SETTING map 1 | bloom dirt | bool | 0
+SETTING map 1 | glare | bool | 1
+SETTING map 1 | chromatic aberration | bool | 1
+SETTING map 1 | motion blur | bool | 0
+SETTING map 1 | motion blur FP | bool | 0
+SETTING map 1 | motion blur FP strength | float | 1 | min 0 max 20
+SETTING map 1 | Motion Blur Quality | enum | 1 | of 3: [0] Low [1] Medium [2] High
+SETTING map 1 | local exposure | bool | 1
+SETTING map 1 | local exposure 2 | enum | 0 | of 4: [0] Off [1] Low [2] Medium [3] High
+SETTING map 1 | grading color space | enum | 2 | of 4: [0] ACEScct [1] DaVinciWG [2] Rec709 [3] Rec2020
+SETTING map 1 | output color space | enum | 4 | of 5: [0] sRGB [1] Rec709 [2] Rec2020PQ [3] Linear [4] Automatic
+SETTING map 1 | output device rendering transform | enum | 3 | of 17: [0] Reinhard [1] Reinhard_Modified [2] Filmic [3] Filmic_Customizable [4] Custom_Reinhard [5] Lottes [6] Lottes_Customized [7] Lottes_ICtCp [8] ACES [9] ACES_Film_Approximation [10] Dice [11] Uchimura [12] GT7 [13] Khronos [14] AgX [15] DaVinci
+SETTING map 1 | apply Device Rendering Transform | bool | 1
+SETTING map 1 | use gamut compression | bool | 0
+SETTING map 1 | gamut compression range start | float | 0.9 | min 0 max 1
+SETTING map 1 | gamut compression range end | float | 1.4 | min 1 max 2
+SETTING map 1 | use filmic hdr expansion | bool | 1
+SETTING map 1 | filmic hdr expansion start | float | 0.5 | min 0 max 2
+SETTING map 1 | filmic hdr expansion luminance strength | float | 0.2 | min 0 max 1
+SETTING map 1 | filmic hdr expansion saturation strength | float | 0 | min 0 max 1
+SETTING map 1 | uiBlur | enum | 1 | of 3: [0] Off [1] Background Only [2] Default
+SETTING map 1 | reflection probes | enum | 2 | of 4: [0] Off [1] LightProbe [2] Raytraced [3] Baked
+SETTING map 1 | reflection probe resolution | enum | 1 | of 3: [0] 256 [1] 512 [2] 1024
+SETTING map 1 | reflected objects quality | enum | 1 | of 3: [0] Low [1] Medium [2] High
+SETTING map 1 | distant envmap | bool | 1
+SETTING map 1 | gi cubemaps forcerealtime | bool | 0
+SETTING map 1 | gi cubemap overrideallcubemaplerpduration | float | -1 | min -1 max 120
+SETTING map 1 | high res sky textures | bool | 0
+SETTING map 1 | sky model | enum | 0 | of 2: [0] Bruneton [1] Hillaire
+SETTING map 1 | volumetric clouds | enum | 3 | of 6: [0] Off [1] Low-Quarter [2] Low [3] Medium [4] High [5] Ultra
+SETTING map 1 | ss reflection4 | enum | 0 | of 5: [0] Off [1] Low [2] Medium [3] High [4] Very High
+SETTING map 1 | sss4 | enum | 2 | of 6: [0] Off [1] Legacy [2] Low [3] Medium [4] High [5] Ultra
+SETTING map 1 | sss transmission | bool | 0
+SETTING map 1 | rtenabled | bool | 1
+SETTING map 1 | rtcellcullrange | float | 4000 | min 1024 max 8192
+SETTING map 1 | bvhQuality | enum | 1 | of 4: [0] Low [1] Medium [2] High [3] Ultra
+SETTING map 1 | rtprobeplacement | enum | 1 | of 2: [0] Cascade [1] Octree
+SETTING map 1 | rtProbeSamplingMode | enum | 0 | of 2: [0] Uniform Static [1] Importance Sampling
+SETTING map 1 | rtprobe | enum | 1 | of 2: [0] Low [1] High
+SETTING map 1 | rtProbesPerUpdate | float | 256 | min 128 max 32768
+SETTING map 1 | rtdiffuse | enum | 3 | of 7: [0] Off [1] Very Low [2] Low [3] Medium [4] High [5] Ultra [6] Ounce
+SETTING map 1 | rtdiffuseRes | enum | 2 | of 5: [0] Very Low [1] Low [2] Medium [3] High [4] Ultra
+SETTING map 1 | diffuseDenoiser | enum | 1 | of 4: [0] No Denoising [1] MSD [2] NRD - ReBLUR [3] NRD - ReLAX
+SETTING map 1 | diffuseDenoiserQuality | enum | 3 | of 4: [0] Off [1] Very Low [2] Low [3] High
+SETTING map 1 | rtspec | enum | 0 | of 9: [0] Off [1] Very Low [2] Low [3] Medium [4] High [5] Ultra [6] Cinematic [7] Ounce [8] SSR
+SETTING map 1 | rtspecRes | enum | 3 | of 7: [0] Very Low [1] Low [2] Medium [3] High [4] Very High [5] Ultra [6] Cinematic
+SETTING map 1 | specularDenoiser | enum | 1 | of 4: [0] No Denoising [1] MSD [2] NRD - ReBLUR [3] NRD - ReLAX
+SETTING map 1 | specularDenoiserQuality | enum | 1 | of 5: [0] Off [1] SSR [2] Very Low [3] Low [4] High
+SETTING map 1 | rtsunshadows | enum | 1 | of 4: [0] Off [1] Low [2] Medium [3] High
+SETTING map 1 | rtxdi | enum | 0 | of 6: [0] Off [1] Low [2] Medium [3] High [4] Ultra [5] Cinematic
+SETTING map 1 | directDenoiser | enum | 2 | of 3: [0] No Denoising [1] NRD - ReBLUR [2] NRD - ReLAX
+SETTING map 1 | rtPointLightSorting | enum | 2 | of 3: [0] BVH (Default) [1] Grid 64x64x64 [2] Grid 32x32x32
+SETTING map 1 | rtTerrainMode | enum | 0 | of 2: [0] Raymarched [1] Raytraced
+SETTING map 1 | rtterraincullrange | float | 4000 | min 1024 max 8192
+SETTING map 1 | rtReflectionProbeQuality | enum | 1 | of 3: [0] Very Low [1] Low [2] Medium
+SETTING map 1 | deformableSurface | enum | 1 | of 5: [0] Low [1] Medium [2] High [3] Ultra [4] Max
+SETTING map 1 | fog | enum | 3 | of 7: [0] Off [1] Very Low [2] Low [3] Medium [4] High [5] Ultra [6] Cinematic
+SETTING map 1 | vignette | bool | 1
+SETTING map 1 | dof2 | enum | 3 | of 4: [0] Off [1] Very Low [2] Low [3] High
+SETTING map 1 | look2 | enum | 0 | of 4: [0] Default [1] No Environment Grading [2] Realistic Playable [3] Realistic Override
+SETTING map 1 | parallax mapping2 | bool | 1
+SETTING map 1 | vista distance | float | 900 | min 0 max 2000
+SETTING map 1 | stereo3d | enum | 0 | of 5: [0] Off [1] On (req os support) [2] Left/Right [3] Top/Bottom [4] Red/Green
+SETTING map 1 | stereoeyedist | float | 0.065 | min 0 max 0.1
+SETTING map 1 | stereoscreensize | float | 1.2 | min 1 max 10
+SETTING map 1 | vista quality | enum | 2 | of 5: [0] Very Low [1] Low [2] Medium [3] High [4] Ultra
+SETTING map 1 | skydome_only | bool | 0
+SETTING map 1 | hairstrands quality | enum | 0 | of 5: [0] Off [1] Low [2] Medium [3] High [4] Ultra
+SETTING map 1 | scatter density | enum | 2 | of 5: [0] None [1] Low [2] Medium [3] High [4] Full
+SETTING map 1 | default compute max waves fraction | float | 0.4 | min 0 max 1
+SETTING map 1 | sector_source_0_preset | enum | 0 | of 1: [0] Default
+SETTING map 1 | sector_source_2_preset | enum | 0 | of 1: [0] Default
+SETTING map 1 | mutexLayerDetail | enum | 1 | of 3: [0] Low [1] Medium [2] High
