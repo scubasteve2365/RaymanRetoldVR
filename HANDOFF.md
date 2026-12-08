@@ -47,6 +47,24 @@ Updated 2026-12-05. Phase: **build 6 on RigA since 2026-12-05 09:46 (deployed), 
 - Candidate menu rows for the build thread, with what they save on RigB: DLSS output size (the game's "Post Effects Render Resolution Scale", 0.875 now; 0.5 saves 1.8 ms), DLSS model J -> F 0.76 ms, shadows Medium -> Off 1.0 ms, reflection probes off 0.7 ms, fog off 0.5 ms, water lowest 0.4 ms. All together with scale 0.75 and shadows Low: 91.5 -> 121 fps (ray tracing off), 71.5 -> 88.5 (on). Needs Steve's eyes for the picture cost.
 - RigB's game folder holds build 19p (build 19 plus the probes). RigA still has build 19.
 
+## Pass skip test: method for the build thread (written 2026-12-08, not run yet)
+
+Goal: a table of ms saved per named engine pass, so Steve only judges the ones worth it. Lab only, needs `vrlab_pix.txt` in the game folder (arms the marker probe; remove it after).
+
+How to skip a named pass (all in `mod\src\perf.cpp` and `hud.cpp`):
+1. `MarkerHook(ctx, isEnd, id, r9)` already sees every pass begin and end with its name (`MarkName(id)`) and the command list being recorded (`CtxList(ctx)`). Keep the engine call (`g_markOrig`) exactly as now, so its depth counter stays right.
+2. Add a skip list (name substrings, set by a command such as `skippass <text>` and `skippass off`). On a begin whose name matches, put the list pointer in a small "skipping" set together with a nesting count; count nested begins and ends; remove it at the matching end. Guard the set with a mutex or keep it per thread (several threads record lists).
+3. In the command list hooks, drop the call when its list is in the set: `HookDraw` and `HookDrawIdx` exist in hud.cpp (vtable slots 12 and 13). Add the same for Dispatch (slot 14) and ExecuteIndirect (slot 59); most post passes are dispatches. Drop only draws and dispatches, never barriers, clears or state calls, so resource states stay valid.
+4. Count per frame how many times each name begins (`passcount` command, log once). A name seen once per frame is already shared between the eyes, twice means per eye. This answers which passes repeat.
+
+How to measure: as `tools\set_cost.sh` does. `clientsize 3760 3264;pace 0;fps 300`, treehouse, standing still. Per pass: wait 8.5 s, average the last two TICK fps, `skippass <name>`, wait 8.5 s, read again, `skippass off`. ms saved = 1000/base - 1000/test. Run one script at a time. Take a `shot` for each skipped pass and look at it: a skipped pass leaves its target stale, so some will break the picture, which is expected and rules that pass out. Base is about 91 fps with ray tracing off.
+
+Passes to try first (names from `docs\markers_26941194.txt`, replay ms for both eyes): `Gfx_PostEffectTransform::TransformAndBlendUI` 0.24, `SSS2` 0.15, `Gfx_ParticleManager::CreateGpuParticleCollisionDepthAndNormals` 0.09, `Gfx_ParticleManager::RenderParticleLightVolume` 0.14, `Gfx_Scattering::UpdateScatteringVolume` 0.61 and `TraceDistantScattering` 0.18 (compare with the fog setting, 0.52), `Gfx_WaterManager::UpdateWaterWaves_2` 0.22, `Gfx_ViewHelper::ComputeResolvedShadows` 0.20, `Gfx_GBufferFinalizer::ModifyGBuffer` 0.21, `Gfx_PostEffectDownsamples::StableDownsampleMulti` 0.09, `Gfx_ViewHelper::RenderPostEffects` 0.17 (bloom, glare, depth of field live here), `SB::OnPostFXTag` 0.08. Do not skip `Gfx_PostEffectTAA::Render` (DLSS sits there), the depth pass, G-buffer or `ToneMapAndComposite`.
+
+Shareable work (once for both eyes) to check with `passcount`: water waves, particle light volume, shadow maps, scattering volume. If one runs twice, skipping it for the second eye only (the mod knows which eye is being drawn) is the test: saving and a screenshot of both eyes.
+
+After the run: put results in RE_NOTES.md, delete captures, remove `vrlab_pix.txt`, `steamvr_off` before each relaunch.
+
 ## How to launch on RigB
 
 1. `py -3.12 C:\VRLab\games\RaymanRetoldVR\tools\launch.py` (runs the Steam check, logs it to `C:\VRLab\evidence\RaymanRetoldVR\steam_state.log`, then `lab.py RaymanRetoldVR launch`).
