@@ -22,6 +22,15 @@ Updated 2026-12-05. Phase: **build 6 on RigA since 2026-12-05 09:46 (deployed), 
 
 **Goal change (Steve, 2026-12-04, after build 1 in his headset): no diorama stage.** He wants the full 3D world shown around him, as in the UEVR profiles for the Little Nightmares games (a side-scroller shown as a full rendered world, not a window). Full 3D view (`camvr 1`, eyes from the headset on the projection layer) is now the default; stage mode stays only as a lab command. Build 1 also showed the mod menu behind the stage (only its bottom edge visible): fixed by the projection layer (menu is the last layer) and, in stage mode, by opening the menu in front of the stage.
 
+
+## Build 20 on RigA (2026-12-08 16:36, deployed)
+
+version.dll sha256 ef2b494a056e15b5 (includes the perf thread's lab probes, inert unless commanded). New mod menu tab
+"Performance": Ray traced lighting, DLSS output size, DLSS model, Shadows, Fog, Reflection probes, Water. Each applies
+live and Game's restores the game's own value (RE_NOTES "Build 20: Performance tab tested on RigB" has the ms table).
+Steve to test: try rows one at a time in the first level and say which to keep. Also: Camera turns is "With the game" in
+his ini; the lab default is Locked.
+
 ## Where things stand
 
 - Game on RigB: `E:\SteamLibrary\steamapps\common\Rayman Legends Retold`, exe `RaymanLegendsRetold_steam.exe` 1.1.0.0, buildid 26720422, sha256 `b06e8be0...a2472d`. RigA path and buildid: not recorded yet.
