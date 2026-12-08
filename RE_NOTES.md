@@ -541,3 +541,26 @@ The three shareable per-eye passes skipped for the second eye only add up to 0.2
 **Shadow skips break the game state.** Skipping `RenderShadows` or `RenderSpotShadows` turned the picture white (sun shadows) or removed whole trees (spot shadows), and the state stayed broken after `skippass off` until a relaunch, with fps 100 to 115 because the scene was broken. Their numbers (1.6 to 2.3 ms) are not costs. Shadow cost comes from the setting instead (Medium to Off 0.98 ms). Every skip after the first shadow skip in run a was redone after a relaunch (run c).
 
 Conclusion: skipping or sharing engine passes gives at most about 0.3 to 0.6 ms that the settings rows don't already give, and several passes break the picture. The frame is spread over many small per-eye passes by design; settings, DLSS output size and the DLSS model remain the levers.
+
+## Build 20: Performance tab tested on RigB (2026-12-08, buildid 26941194)
+
+version.dll sha256 ef2b494a056e15b5... (build 20 source plus the perf thread's lab skip probes, inert unless commanded).
+Steve's eye size (clientsize 3760 3264), uncapped (fps 300, pace 0), level start on lab slot 2, menu closed while measuring,
+fps = mean of the mod's last three 2 s TICK lines. Each row was set with the menu keys, measured, then set back to Game's.
+
+| Row, change | fps | frame ms | ms saved |
+|---|---|---|---|
+| All Game's (baseline) | 85.4 | 11.71 | - |
+| DLSS output size 50% | 99.6 | 10.04 | 1.67 |
+| Shadows Off | 95.1 | 10.52 | 1.19 |
+| Reflection probes Off | 91.6 | 10.92 | 0.79 |
+| Fog Off | 90.2 | 11.09 | 0.62 |
+| DLSS model Older (F) | 89.9 | 11.12 | 0.58 |
+| Water Lowest | 87.8 | 11.39 | 0.32 |
+| Ray traced lighting On | 68.3 | 14.64 | costs 2.93 |
+
+Log proof: each row logs `MENU <row> -> <value>`, the first change logs `PERFROW <key>: game's own value N kept`, and
+`SET '<key>' ... -> v (reads back v)`. Back at Game's, SET restores the saved value (0.875, shadows 4, fog 3, reflection
+probes 2, water 3), the ini's [GameOriginal] holds the same, and fps returns to 85.3 to 85.6. DLSS model F logs
+`DLSSPRESET ... override 6`. Keys sent fast can drop one press (debounce), so the test script waits between keys.
+PresentMon wrote nothing this session; the mod's TICK lines were used instead.
