@@ -82,3 +82,6 @@ Not yet: nothing runs. To check before build 1: HDR option, DualSense (Phase 2),
 
 ## Build 17 (lab only, 2026-12-08, sha256 b06042a3ae00f524b07be7e0c9414d0827f9be3528121ecda55b42b1d1ffc47f)
 PIX GPU capture support for RigB (needs `vrlab_pix.txt` in the game folder, which is removed after use). Not handed off; RigA stays on build 16. GPU capture result: RE_NOTES "GPU capture at Steve's eye size".
+
+## Build 18 (2026-12-08, sha256 bde6c40b0f8b3e01613cba7528ceb272ba5ba300e5a2bb6116fa0efbd1f43ea9)
+Build 17 plus a View tab row "Ray traced lighting" (Off by default, Steve's call to weigh in the headset). Off: about 86 fps on RigB at 3760x3264 instead of 72, flatter picture.

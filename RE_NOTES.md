@@ -451,3 +451,7 @@ Coordinator asked for GI quality and resolution. The game's Settings screen did 
 - **Ray tracing off applies live and saves about 2.2 ms per frame (13.9 -> 11.7 ms).** Picture (`evidence\RaymanRetoldVR\keep\rt_cmp.png`, left on, right off): off is brighter and flatter, water reflections and darker shading under the trees are gone. A clear quality loss. This is the opposite of the 2026-12-05 result on 26720422 at 5216x2934 (69 -> 58); not explained, not verified which is right for the menu's own setting.
 - The other pokes changed nothing measurable (global alone likely does not apply), except Probe Placement 0, which made it much slower.
 - Base this run 72 fps against 70.8 before opening the menus.
+
+## Build 18: Ray traced lighting row (2026-12-08 10:07, buildid 26941194, sha256 bde6c40b0f8b3e01)
+
+Steve 2026-12-08: a mod menu row so he can weigh ray traced lighting himself. View tab "Ray traced lighting" Off/On, default Off, ini `RayTracedLighting`, writes Raytracing Enabled (26941194 rva 0x8487AD0, old 0x8460ED0) every frame while VR is on. RigB check: default Off at launch, peek 0, 86.2 to 86.5 fps at 3760x3264; row to On from the menu (keys), peek 1, ini 1; back to Off.

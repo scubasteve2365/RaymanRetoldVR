@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 17 (2026-12-08)";
+static const char* kBuild = "build 18 (2026-12-08)";
 
 // Build 16: addresses per game version. The code keeps the RVAs of buildid 26720422 (image size 0x1B224000); RV() gives
 // the same place in the running version: buildid 26941194 (image 0x1B9A2000, patched 2026-12-07) from re\port_pair.py,
@@ -71,6 +71,7 @@ static const RvPair kRv[] = {
   {0x4130A36, 0x4149FC6},
   {0x4130990, 0x4149F20},
   {0x6651B68, 0x6673208},
+  {0x8460ED0, 0x8487AD0},  // Raytracing Enabled (byte), RE_NOTES "Lighting settings cost"
   {0x87E70C0, 0x880EEC0},
   {0x8A385B0, 0x8A60410},
   {0x87CA6BC, 0x87F24FC},
@@ -225,6 +226,7 @@ static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Scr
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
 static std::atomic<float> g_sharpen{-1.f};
+static std::atomic<int> g_rtLight{-1};  // ray traced lighting in VR: -1 the game's, 0 off, 1 on (menu row, Steve 2026-12-08)
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
 static std::atomic<int> g_orderLog{0};
 // Pose pairing (build 8): each picture goes to the headset with the head pose it was drawn with. The eye cameras of a
@@ -500,6 +502,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   }
   if (g_vrOn) XrPaceWait();
   if (g_vrOn && g_base && g_ver >= 0 && g_sharpen >= 0) *(float*)(g_base + RV(0x8CA6750)) = g_sharpen;
+  if (g_vrOn && g_base && g_ver >= 0 && g_rtLight >= 0 && RV(0x8460ED0)) *(uint8_t*)(g_base + RV(0x8460ED0)) = (uint8_t)g_rtLight;
   ++g_gameFrameNo;
   { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && g_camOverride && !g_panelNow) HeadForFrame();

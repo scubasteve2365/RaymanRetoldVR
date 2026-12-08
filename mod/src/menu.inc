@@ -15,6 +15,7 @@ struct Settings {
   float depth = 1.0f;        // x eye offsets
   int camLock = 1;           // 0: the world turns with the game camera, 1: the game camera's turn is locked (only its position follows)
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
+  int rtLight = 0;           // ray traced lighting in VR: 0 off (default, Steve 2026-12-08: ray tracing usually costs too much in VR), 1 on
   float worldSize = 25.0f;   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
   int eyeShape = 1;          // 1: the headset's own shape (Free Aspect on the game's viewport, default from build 10), 0: 16:9 eyes as in builds 4 to 9; next launch
   int resPct = 100;          // eye resolution (100 again from build 12, Steve: the runtime is the first resolution control), % of the headset's own (OpenXR recommended) pixel count per side; next launch
@@ -39,6 +40,7 @@ static void SettingsLoad() {
   g_set.eyeShape = IniF("EyeShape", (float)d.eyeShape) != 0 ? 1 : 0;
   g_set.camLock = IniF("CameraTurnLocked12", (float)d.camLock) != 0 ? 1 : 0;
   g_set.sharpen = std::max(0.f, std::min(1.5f, IniF("Sharpening", d.sharpen)));
+  g_set.rtLight = IniF("RayTracedLighting", (float)d.rtLight) != 0 ? 1 : 0;
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
@@ -49,7 +51,7 @@ static void SettingsLoad() {
       g_set.stageWidth, g_set.stageDist, g_set.depth, g_set.resPct, g_set.menuWidth, g_set.menuDist, g_set.menuDrop, IniPath().c_str());
 }
 static void SettingsSave() {
-  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen);
+  IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight);
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
@@ -64,6 +66,7 @@ static void SettingsApply() {
   g_worldScale = 100.f / g_set.worldSize;
   if (g_camLock != g_set.camLock) { g_camLock = g_set.camLock; g_camLockGrab = 1; }
   g_sharpen = g_set.sharpen;
+  g_rtLight = g_set.rtLight;
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);
 }
 
@@ -186,11 +189,11 @@ static void SnapshotStart() { CreateThread(nullptr, 0, SnapshotThread, nullptr, 
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
     {"General", {{"Game picture", kValue, rScreenMode}, {"Game HUD in 3D", kValue, rHud3d}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
-    {"View", {{"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Sharpening", kValue, rSharpen}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"HUD size", kValue, rHudSize}}},
+    {"View", {{"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Sharpening", kValue, rSharpen}, {"Ray traced lighting", kValue, rRtLight}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"HUD size", kValue, rHudSize}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
@@ -209,6 +212,7 @@ static std::string RowValue(int id) {
     case rWorldSize: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.worldSize)); break;
     case rCamLock: snprintf(b, sizeof b, "%s", g_set.camLock ? "Locked" : "With the game"); break;
     case rSharpen: snprintf(b, sizeof b, "%.1f", g_set.sharpen); break;
+    case rRtLight: snprintf(b, sizeof b, "%s", g_set.rtLight ? "On" : "Off"); break;
     case rScreenMode: snprintf(b, sizeof b, "%s", g_set.screenMode == 0 ? "Auto" : g_set.screenMode == 1 ? "3D world" : "Screen"); break;
     case rHud3d: snprintf(b, sizeof b, "%s", g_set.hud3d == 0 ? "Panel" : g_set.hud3d == 1 ? "Hidden" : "In your view"); break;
     case rHudSize: snprintf(b, sizeof b, "%d%% of the screen", (int)lroundf(g_set.hudSize * 100)); break;
@@ -224,6 +228,7 @@ static std::string RowHelp(int id) {
   switch (id) {
     case rRecenter: return "Makes the way you face now the game camera's direction, and your head's position now its starting point. Your headset's own recenter does the same.";
     case rCamLock: return "With the game: the world turns when the game camera turns to follow Rayman. Locked: the world never turns around you; the view only slides along with Rayman. Locked is steadier, but Rayman can run further to the side of your view. Recenter takes the new direction.";
+    case rRtLight: return "The game's ray traced lighting. On: richer shading and water reflections. Off: flatter, brighter picture, about 2 ms faster per frame. Changes at once.";
     case rSharpen: return "The game's own sharpening. 0.4 is the game's default; higher looks crisper, too high adds bright edges.";
     case rWorldSize: return "How big the game world looks around you. Smaller makes it a model you look into with strong 3D, bigger makes it closer to life size with less depth. Your head moves the view by the same amount.";
     case rResolution: {
@@ -375,6 +380,7 @@ static bool MenuChange(int dir, bool select) {
       case rWorldSize: step(g_set.worldSize, 5.0f, 5.0f, 100.0f); break;
       case rCamLock: g_set.camLock = !g_set.camLock; break;
       case rSharpen: step(g_set.sharpen, 0.1f, 0.0f, 1.5f); break;
+      case rRtLight: g_set.rtLight = !g_set.rtLight; break;
       case rScreenMode: g_set.screenMode = (g_set.screenMode + 1) % 3; break;
       case rHud3d: g_set.hud3d = (g_set.hud3d + (dir > 0 ? 1 : 2)) % 3; break;
       case rHudSize: step(g_set.hudSize, 0.05f, 0.4f, 2.0f); break;
