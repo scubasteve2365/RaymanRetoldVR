@@ -462,3 +462,11 @@ RigA 12:46 to 12:50 (`riga_20261208_125313_RaymanRetoldVR.log`, fpsVR `History_1
 - Edges, lead: his HUD panel (ScreenWidth 2.6 x HudSize 0.75, 16:9 height kept on a 1880x1632 UI) is about 1.26 m wide at 1.7 m, about +-20 degrees: its sides fall near the 1/3 and 2/3 marks. RigB cannot show quads. The HUD texture's colour is 0 in empty areas (98% of pixels exactly 0); its alpha was not read (BMP has no alpha).
 - Build 19 (sha256 8ee73fc70dbec796): HudConvert writes fully clear (0,0,0,0) where coverage is under 1%, and clamps colour to coverage (premultiplied). Shader compiled live on RigB ("HUD alpha conversion pass ready").
 - Twitch: pose pairing re-checked on 26941194, paced at fakehz 72 (`tools\pairtest.sh pt19 6`): every grabbed picture matched the sign sent with it (C1..C4 checked line by line, 6 of 6 by correlation 0.97 vs 0.16). So not pairing. Open leads: DLSS per-eye motion vectors on head turns, or the world against the room-fixed HUD panel. Steve's A/B in the headset: HUD Hidden, and the game's upscaler on TAA.
+
+## Steve's build 19 run (RigA 2026-12-08 13:14 to 13:18, `riga_20261208_131911`, fpsVR `History_1796735691`)
+
+- HUD Hidden: edges stayed, twitch unchanged, so the HUD panel is not the cause of either.
+- 72.00 fps 13:15:09 to 13:16:15 (fpsVR app GPU about 6.8 ms). Slower parts: TAA test 13:16:33 to 13:16:57 (43 to 50 fps); mod menu open 13:17:15 to 13:17:39 and after it, with "Camera turns" left on "With the game", 68 fps, fpsVR app GPU 13 to 16 ms, begin to picture ready 11 to 14 ms. His ini now has CameraTurnLocked12=0. DLSS evaluating again at the end (SLSTAT).
+- Mod menu open costs a lot: on RigB 86 -> 67 fps with the menu open (build 18 check). Not looked into yet.
+- Eye views from his log: no cant, tangents left eye 1.074 / 0.934, up/down 0.870. The view borders sit at about 4% and 96% of the combined view, so the edges at about 20% and 80% are not the eye borders. Seam scan on RigB not done: the 13:30 launch hit Steam's "logged in on another computer already playing fpsVR" dialog (Steve on RigA); Cancel clicked, stopped.
+- FABLE_PERF_BRIEF.md written for a Fable performance pass (Steve's suggestion 2026-12-08).
