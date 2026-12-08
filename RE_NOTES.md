@@ -417,3 +417,17 @@ Capture: treehouse, both eyes 3760x3264 (`clientsize 3760 3264`), Upscaling Bala
 - Per eye, view-independent work also repeats (858-draw list, likely shadows, 0.22 ms per eye). Doing it once for both eyes would save little.
 - DLSS's own pass was not identified in the replay (no event at output size with the cost one would expect). Not verified whether PIX replays NGX work.
 - **Reading:** cost per eye is the game's normal pipeline at render size; nothing at full eye size explains a slow frame. Cost tracks eye size because the render size is a ratio of it. RigB (4090) needs about 14.7 ms at Balanced; Steve's 5090 at Performance (fewer pixels) should need clearly less, so his 16 ms frames point to something on RigA outside the game's passes (driver DLSS override, SteamVR per-app resolution or motion smoothing). Not verified.
+
+## Flat vs stereo cost (RigB 2026-12-08 08:49, buildid 26941194, build 17, treehouse, Balanced, pace 0, fps 300)
+
+Steve asked whether the cross-queue waits are our cost. Test: one flat view against our two eyes, same output pixels.
+
+| Mode | Output per view | fps | ms per frame |
+|---|---|---|---|
+| Stereo, two eyes | 3760x3264 (12.27 M) | 70.5 | 14.2 |
+| Flat (`vr off`) | 3760x3264 buffer, 16:9 picture 3760x2115 (7.95 M) | 161.8 | 6.2 |
+| Flat (`vr off`) | 4672x2628 (12.28 M) | 122.2 | 8.2 |
+
+- Two eyes cost 14.2 ms against 16.4 ms for two flat frames of the same size, so **stereo adds no overhead; the second eye is cheaper than a second flat frame** (shared CPU and per-frame work). The cross-queue waits are the game's own pipeline, also present flat.
+- The game itself is heavy: 8.2 ms on a 4090 for one view at about 1.5 times 4K output, Balanced. 72 Hz needs about 6.9 ms per eye.
+- `vr off` keeps the swapchain size but draws 16:9 with bars, so a flat test needs a 16:9 client size of equal pixel count.
