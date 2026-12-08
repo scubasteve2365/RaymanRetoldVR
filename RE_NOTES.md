@@ -431,3 +431,23 @@ Steve asked whether the cross-queue waits are our cost. Test: one flat view agai
 - Two eyes cost 14.2 ms against 16.4 ms for two flat frames of the same size, so **stereo adds no overhead; the second eye is cheaper than a second flat frame** (shared CPU and per-frame work). The cross-queue waits are the game's own pipeline, also present flat.
 - The game itself is heavy: 8.2 ms on a 4090 for one view at about 1.5 times 4K output, Balanced. 72 Hz needs about 6.9 ms per eye.
 - `vr off` keeps the swapchain size but draws 16:9 with bars, so a flat test needs a 16:9 client size of equal pixel count.
+
+## Lighting settings cost (RigB 2026-12-08 09:03, buildid 26941194, build 17, treehouse, stereo 3760x3264, Balanced, pace 0, fps 300)
+
+Coordinator asked for GI quality and resolution. The game's Settings screen did not take lab input past the tab bar (vgamepad and scan-code keys: Back works, Down and tab keys did nothing; a new virtual pad per `lab.py pad` call may not be assigned to Player 1 there). So the engine globals were poked instead (`tools\settings_cost.sh`, rva2 addresses).
+
+| Global (26941194 rva) | Change | base fps | test fps |
+|---|---|---|---|
+| Raytracing Enabled 0x8487AD0 (b) | 1 -> 0 | 72.08 | **85.56** |
+| Probe Updates per Frame 0x8487A14 (i) | 256 -> 64 | 74.97 | 72.85 |
+| same | 256 -> 16 | 72.54 | 72.71 |
+| Diffuse Denoiser Quality 0x84878C4 (i) | 3 -> 1 | 72.67 | 69.38 |
+| same | 3 -> 0 | 72.44 | 72.18 |
+| Diffuse Quality byte 0x847944E | 1 -> 0 | 72.13 | 72.47 |
+| Diffuse Quality byte 0x847944F | 1 -> 0 | 72.40 | 72.41 |
+| Specular Denoiser Quality 0x84878C8 (i) | 1 -> 0 | 72.53 | 72.34 |
+| Probe Placement 0x84878CD (b) | 1 -> 0 | 72.35 | 55.15 (slower) |
+
+- **Ray tracing off applies live and saves about 2.2 ms per frame (13.9 -> 11.7 ms).** Picture (`evidence\RaymanRetoldVR\keep\rt_cmp.png`, left on, right off): off is brighter and flatter, water reflections and darker shading under the trees are gone. A clear quality loss. This is the opposite of the 2026-12-05 result on 26720422 at 5216x2934 (69 -> 58); not explained, not verified which is right for the menu's own setting.
+- The other pokes changed nothing measurable (global alone likely does not apply), except Probe Placement 0, which made it much slower.
+- Base this run 72 fps against 70.8 before opening the menus.
