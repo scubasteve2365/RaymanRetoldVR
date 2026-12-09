@@ -72,6 +72,15 @@ static void SettingsSave() {
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
+// Stereo row: applied only on change (lab `alteye` stays as set). Rebuilt Stereo needs the eye textures, which are made from
+// the first native stereo frame, so at start it waits until they exist (StereoPoll also runs from the 2 s TICK).
+static int g_stereoApplied = -1;
+void StereoPoll() {
+  if (g_stereoApplied == g_set.stereo) return;
+  int w = 0, h = 0, f = 0;
+  if (g_set.stereo && !CaptureEyeInfo(&w, &h, &f)) return;
+  g_stereoApplied = g_set.stereo; AltSet(g_set.stereo ? 2 : 0);
+}
 static void SettingsApply() {
   XrSetScreen(g_set.stageDist, g_set.stageWidth);
   g_panelMode = g_set.screenMode;
@@ -83,7 +92,7 @@ static void SettingsApply() {
   if (g_camLock != g_set.camLock) { g_camLock = g_set.camLock; g_camLockGrab = 1; }
   g_sharpen = g_set.sharpen;
   g_rtLight = g_set.rtLight;
-  { static int applied = -1; if (applied != g_set.stereo) { applied = g_set.stereo; AltSet(g_set.stereo ? 2 : 0); } }  // only on change: lab `alteye` stays as set
+  StereoPoll();
   PerfRowWant(0, g_set.postScale ? g_set.postScale / 100.0 : -1); PerfRowWant(1, g_set.shadows); PerfRowWant(2, g_set.fog); PerfRowWant(3, g_set.refl); PerfRowWant(4, g_set.water);
   PerfPresetWant(g_set.dlssModel ? 6 : 0);
   XrSetMenuPlace(g_set.menuDist, g_set.menuWidth, g_set.menuDrop);

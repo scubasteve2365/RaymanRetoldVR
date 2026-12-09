@@ -555,6 +555,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
     SlStats((unsigned)s.frames);
     DlssStat();
     { char rb[200]; AltStats(rb, sizeof rb); Log("REBUILD %s", rb); }
+    { void StereoPoll(); StereoPoll(); }
     { char rb[256]; RbStats(rb, sizeof rb); Log("RBCAP %s", rb); }
     { extern void RbCamStats(char*, size_t); char rb[400]; RbCamStats(rb, sizeof rb); Log("RBCAM %s", rb); }
     { extern void RbGpuStats(char*, size_t); char rb[300]; RbGpuStats(rb, sizeof rb); Log("RBGPU %s", rb); }
