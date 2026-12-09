@@ -189,7 +189,7 @@ static_assert(sizeof(RbConst) <= 768, "constants");
 
 // Settings (lab commands in main.cpp: rbown, rbnear, rbfilt, rbviz, rbgap, rbjit, rbmove, rbsky).
 std::atomic<int> g_rbOwn{1};            // 0 drawn eye only (step 4), 1 held picture first (step 5), 3 + moving things (steps 6, 7)
-std::atomic<float> g_rbNearer{1.07f};    // reversed Z ratio counted as clearly nearer
+std::atomic<float> g_rbNearer{1.15f};    // reversed Z ratio counted as clearly nearer
 std::atomic<int> g_rbFilt{3};            // 0 bilinear, 1 9-tap Catmull-Rom, 2 nearest, 3 5-tap Catmull-Rom
 std::atomic<int> g_rbViz{0};             // 1: colours by source (green held, red drawn, blue gap fill, magenta last resort)
 std::atomic<float> g_rbGapNear{2.0f};    // game units: the nearest thing whose stereo band the gap walk must cross

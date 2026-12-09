@@ -605,3 +605,22 @@ picture tests at the default size, `clientsize` only for fps.
 - A stopped or failed launch leaves UbisoftGameLauncher.exe and upc.exe running, and Steam then says the app is running. Closing them (taskkill, graceful first) cleared it once.
 - 18:46:15 launch: Steam's console_log stops at "LaunchApp waiting for user response to ShowInterstitials". 18:50:24 launch: Steam shows "An error occurred while launching this game: Game already running" (seen in a capture of the Steam window, 18:58), and a "Launching..." window stays open. No game, Ubisoft or upc process is running. Mouse clicks on Close from the lab did not register; sending keys to Steam was refused by the session's safety check, so Steve clears it by hand.
 - Cause found 20:29: after a good session, `lab.py stop` closes the game but UbisoftGameLauncher.exe and upc.exe stay. The next launch then sits in "WaitingPrevProcess" and fails with AppError_16, and the launch after that sticks on ShowInterstitials (the "Game already running" dialog). A launch straight after a FATAL "Cannot switch modes after logging in" in Ubisoft's launcher_log also fails; one a minute later worked. Closing UbisoftGameLauncher.exe with /F makes upc.exe and UplayWebCore exit within seconds. tools/ubi_clean.sh does that after every stop from now on.
+
+## Rebuilt Stereo steps 4 to 9 measured (RigB 2026-12-08 21:30 to 21:58, buildid 26941194, build 21 dev b)
+
+Scores: lab `rbscore` in native stereo (capture on with `rbcap 1`), tools/rb_sweep.sh: Rayman runs 3.5 s right, left, right, left; at 2 s the right eye is rebuilt from that tick's left eye plus the right eye held from the tick before, and compared with the right eye really drawn that tick. "held" = the plain one-tick-old picture (what alternate eye would show).
+
+| Setting | Rebuilt vs real (mean of 4 runs) | Held vs real |
+|---|---|---|
+| Standing still, own 1 | 34.6 dB (0.37 % of pixels off by more than 32) | 39.0 dB |
+| Running, own 0 (drawn eye only, step 4) | 24.8 dB | 19.9 dB |
+| Running, own 1 (held picture first, step 5) | 28.8 dB | 19.9 dB |
+| Running, own 3 (plus moving-thing test, steps 6, 7), move 0.0015 / 0.004 / 0.01 | 28.0 / 28.1 / 28.0 dB | 19.9 dB |
+| Running, nearer 1.02 / 1.07 / 1.15 / 1.3 / 1.6 | 28.9 / 28.8 / 29.4 / 28.8 / 29.2 dB | |
+| Filter 1 vs 3, gap 1 / 2 / 4, jitter sign -1 vs +1, sky 0 vs 2 | all 28.7 to 29.5 dB, inside run-to-run noise | |
+
+- Kept: own 1, nearer 1.15, rest unchanged. own 3 gives nothing in the hub (no moving enemies there); not verified in a level with enemies.
+- An earlier set of runs (20:17) gave 19 to 23 dB while running. Those runs had capture state left over from switching alteye modes; with `rbcap 1` set fresh the same build gives 29 dB. Mod pair camera vs Streamline camera: 0.000 difference (rbslcam 1 and 0 score the same).
+- Speed, 4208x3652 per eye, uncapped (fakehz 240): native 60.8 fps, one eye a tick 112.8 fps, Rebuilt Stereo 95.0 fps (the rebuild costs about 1.6 ms a frame). Motion vector fix costs about 0.1 ms.
+- Motion vector fix (step 9), Rebuilt Stereo while running, sharpness (Laplacian variance) of the drawn eye, best of each snapshot, 3 runs: fix off 428 / 428 / 421, fix sign +1 290 / 279 / 279, fix sign -1 445 / 444 (2 runs), camera part only 305 to 320; native drawn eye 356 to 360. Sign +1 clearly smears; sign -1 kept as default (small gain over off). Not verified by eye in a headset.
+- Stereo check of Rebuilt Stereo snapshots: dy median 0, dx median -48 to -54 px (native -48).

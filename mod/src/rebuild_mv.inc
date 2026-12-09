@@ -24,7 +24,7 @@ static const char kMvHlsl[] =
 "    mvOut[id] = o / unit;\n"
 "}\n";
 std::atomic<int> g_rbMvFix{1};           // 1 on, 2 camera part only (lab), 0 off
-std::atomic<float> g_rbMvSign{1.f};
+std::atomic<float> g_rbMvSign{-1.f};
 static ID3D12RootSignature* g_mvRoot; static ID3D12PipelineState* g_mvPso; static ID3D12DescriptorHeap* g_mvHeap;
 static ID3D12Resource *g_mvCb, *g_mvTex; static uint8_t* g_mvCbMem; static bool g_mvFailed; static int g_mvAt;
 static float g_slVP[2][16], g_slLastVP[16]; static bool g_slHave[2], g_slLastHave;
