@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 21 (2026-12-08, Rebuilt Stereo option)";
+static const char* kBuild = "build 22 dev (2026-12-09, menu scroll, tick probe)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
@@ -228,6 +228,7 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
+static std::atomic<float> g_tickHz{0};
 static std::atomic<float> g_sharpen{-1.f};
 static std::atomic<int> g_rtLight{-1};  // ray traced lighting in VR: -1 the game's, 0 off, 1 on (menu row, Steve 2026-12-08)
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
@@ -522,6 +523,9 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   PerfFrame();
   LARGE_INTEGER pre; QueryPerformanceCounter(&pre); g_modTicks += pre.QuadPart - now.QuadPart;
 
+  // Lab `tickhz n` (build 22 probe): the framework's fixed logic step (fw+0xCC, 1/60) set to 1/n before each frame, so the
+  // game could tick once per headset frame. 0 leaves the game's own step. Game speed must be checked by a timed run.
+  if (g_tickHz.load() > 0 && g_fwSingleton && *g_fwSingleton) *(float*)(*g_fwSingleton + 0xCC) = 1.f / g_tickHz.load();
   uint64_t r = g_origFrame(appv, a2, a3, a4);
   LARGE_INTEGER post; QueryPerformanceCounter(&post);
 
@@ -1372,6 +1376,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
+  else if (c == "tickhz") { g_tickHz = (float)atof(arg); Log("CMD logic step %s", g_tickHz.load() > 0 ? "set per frame" : "game's own"); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }

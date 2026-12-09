@@ -341,11 +341,23 @@ static void MenuDraw() {
   // Rows
   SelectObject(dc, fRow);
   const auto& rows = g_tabs[g_tab].rows;
-  for (int i = 0; i < (int)rows.size(); i++) {
-    int y = 176 + i * 62;
-    if (i == g_row) { fill(40, y, kMenuW - 80, 56, cSel); fill(40, y, 6, 56, cLine); }
+  // Build 22 (Steve: Performance rows were cut off): 5 rows show at a time and the list scrolls with the selection.
+  const int kVis = 5, kStep = 58, kBox = 52;
+  static int s_first = 0;
+  int n = (int)rows.size();
+  if (g_row < s_first) s_first = g_row;
+  if (g_row >= s_first + kVis) s_first = g_row - kVis + 1;
+  if (s_first > std::max(0, n - kVis)) s_first = std::max(0, n - kVis);
+  if (s_first < 0) s_first = 0;
+  SelectObject(dc, fSmall); SetTextColor(dc, cLine);
+  if (s_first > 0) { RECT m{40, 152, kMenuW - 40, 176}; DrawTextA(dc, "more above", -1, &m, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX); }
+  if (s_first + kVis < n) { RECT m{40, 176 + kVis * kStep - 8, kMenuW - 40, 176 + kVis * kStep + 14}; DrawTextA(dc, "more below", -1, &m, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX); }
+  SelectObject(dc, fRow);
+  for (int i = s_first; i < n && i < s_first + kVis; i++) {
+    int y = 176 + (i - s_first) * kStep;
+    if (i == g_row) { fill(40, y, kMenuW - 80, kBox, cSel); fill(40, y, 6, kBox, cLine); }
     SetTextColor(dc, cText);
-    RECT a{70, y, kMenuW - 60, y + 56};
+    RECT a{70, y, kMenuW - 60, y + kBox};
     DrawTextA(dc, rows[i].label, -1, &a, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
     if (rows[i].kind == kValue) {
       std::string v = RowValue(rows[i].id);
@@ -355,11 +367,11 @@ static void MenuDraw() {
     }
   }
   // Explanation area
-  fill(40, 470, kMenuW - 80, 150, cPanel);
-  fill(40, 470, kMenuW - 80, 3, cLine);
+  fill(40, 480, kMenuW - 80, 140, cPanel);
+  fill(40, 480, kMenuW - 80, 3, cLine);
   SelectObject(dc, fTip); SetTextColor(dc, cText);
   std::string help = rows.empty() ? "" : RowHelp(rows[g_row].id);
-  RECT t{60, 482, kMenuW - 60, 612};
+  RECT t{60, 490, kMenuW - 60, 616};
   DrawTextA(dc, help.c_str(), -1, &t, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
   // Footer
   SelectObject(dc, fSmall); SetTextColor(dc, cDim);
