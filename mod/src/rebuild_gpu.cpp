@@ -303,7 +303,9 @@ ID3D12Resource* RbHeldTex(int e) { return g_held[e]; }
 // `e` was copied into eye[e] (state COPY_SOURCE). Rebuilds eye[1 - e] for this tick's cameras `cams` (camera-to-world).
 // `slot` 0..2: the caller's ring slot, free on the GPU (its fence was waited for).
 // writeEye false (lab scoring): the rebuilt picture stays in g_out.
-bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float cams[2][16], bool writeEye) {
+std::atomic<int> g_rbSlCam{1}; static float g_slCamDiff = 0;
+bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* const eye[2], const float camsIn[2][16], bool writeEye) {
+  const float (*cams)[16] = camsIn;
   g_lastOk = false;
   int o = 1 - e;
   if (!eye[0] || !eye[1] || !g_rbValid[e] || !g_rbDepth[e]) { c_skipped++; return false; }
@@ -343,6 +345,25 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   const float* jit = (const float*)(g_rbConst[e] + 352);
   const float* mvs = (const float*)(g_rbConst[e] + 360);
   RbConst k{};
+  // rbslcam 1: the drawn eye's camera comes from the Streamline constants given with its depth (same frame for sure), and
+  // the other eye keeps its offset from the drawn eye taken from the mod's pair (the pair ring may be a frame off).
+  float use[2][16]; memcpy(use, cams, sizeof use);
+  if (g_rbSlCam.load()) {
+    const float* f = (const float*)g_rbConst[e];
+    const float* P = f + 94; const float* U = f + 97; const float* R = f + 100; const float* F = f + 103; const float s = (float)g_rbFwdSign.load();
+    float sl[16] = {R[0], R[1], R[2], 0, U[0], U[1], U[2], 0, F[0] * s, F[1] * s, F[2] * s, 0, P[0], P[1], P[2], 1};
+    float ce[16], co[16], ie[16], rel[16];
+    memcpy(ce, cams[e], 64); memcpy(co, cams[o], 64); ce[3] = ce[7] = ce[11] = 0; ce[15] = 1; co[3] = co[7] = co[11] = 0; co[15] = 1;
+    float dp = 0; for (int i = 0; i < 3; i++) dp = (std::max)(dp, fabsf(ce[12 + i] - sl[12 + i]));
+    if (dp > g_slCamDiff) g_slCamDiff = dp;
+    if (Inv(ce, ie)) {
+      for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { float a = 0; for (int q = 0; q < 4; q++) a += co[r * 4 + q] * ie[q * 4 + c]; rel[r * 4 + c] = a; }
+      for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { float a = 0; for (int q = 0; q < 4; q++) a += rel[r * 4 + q] * sl[q * 4 + c]; use[o][r * 4 + c] = a; }
+      memcpy(use[e], sl, 64);
+      if (s < 0) for (int i = 8; i < 11; i++) { use[0][i] = -use[0][i]; use[1][i] = -use[1][i]; }  // MakeVP applies the sign again
+    }
+  }
+  cams = use;
   float srcVP[16], dstVP[16]; MakeVP(cams[e], v2c, srcVP); MakeVP(cams[o], v2c, dstVP);
   // The engine's last frame before this one drew the other eye: its camera is what the game's motion vectors start from.
   if (g_heldOk[o]) memcpy(k.srcPrev, g_heldVP[o], 64); else memcpy(k.srcPrev, srcVP, 64);
@@ -399,9 +420,9 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
 }
 void RbGpuStats(char* out, size_t n) {
   extern uint64_t RbMvFixCount();
-  snprintf(out, n, "rebuilt %llu, skipped %llu, motion fixes %llu | own %d near %.3f filter %d viz %d gap near %.2f jit %+.0f fwd %+d",
+  snprintf(out, n, "rebuilt %llu, skipped %llu, motion fixes %llu | own %d near %.3f filter %d viz %d gap near %.2f jit %+.0f fwd %+d | slcam %d, pair camera vs Streamline up to %.3f",
            (unsigned long long)c_rebuilds.exchange(0), (unsigned long long)c_skipped.exchange(0), (unsigned long long)RbMvFixCount(), g_rbOwn.load(), g_rbNearer.load(), g_rbFilt.load(),
-           g_rbViz.load(), g_rbGapNear.load(), g_rbJitSign.load(), g_rbFwdSign.load());
+           g_rbViz.load(), g_rbGapNear.load(), g_rbJitSign.load(), g_rbFwdSign.load(), g_rbSlCam.load(), g_slCamDiff); g_slCamDiff = 0;
 }
 #include "rebuild_mv.inc"
 #include <string>
@@ -409,6 +430,7 @@ void RbGpuStats(char* out, size_t n) {
 bool RbCommand(const std::string& c, const std::string& line) {
   float a = 0, b = 0; int n = sscanf(line.c_str(), "%*s %f %f", &a, &b);
   if (n < 1) return false;
+  if (c == "rbslcam") g_rbSlCam = (int)a;
   if (c == "rbown") g_rbOwn = (int)a;
   else if (c == "rbnear") g_rbNearer = a;
   else if (c == "rbfilt") g_rbFilt = (int)a;
