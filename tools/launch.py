@@ -24,6 +24,15 @@ def main():
     if r.returncode != 0:
         print("LAUNCH REFUSED: Steam state check failed. Do no-game work and tell Steve.")
         return 1
+    # 2026-12-10: a launch while SteamVR (AppID 250820) still runs from the last session sits in Steam's
+    # "ShowInterstitials" prompt with no dialog shown, and goes on the moment SteamVR exits. Close it first
+    # (lab.py steamvr_off only closes it when no game runs and no other game holds RigB).
+    if "vrserver.exe" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout:
+        print("LAUNCH SteamVR still running from an earlier session: closing it first")
+        subprocess.run([sys.executable, LAB, "RaymanRetoldVR", "steamvr_off"])
+        if "vrserver.exe" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout:
+            print("LAUNCH REFUSED: SteamVR is still running (another game may hold RigB); Steam would stall on its prompt.")
+            return 1
     rc = subprocess.run([sys.executable, LAB, "RaymanRetoldVR", "launch"]).returncode
     if rc != 0:
         # Ubisoft Connect sometimes stops its own start ("Cannot switch modes after logging in") and the game exits at once.
