@@ -607,6 +607,115 @@ Signatures for the three CAM_SET rows and for VIEWPORT_ASPECT_APPLY / VIEWPORT_A
 | UbiArt culling and camera limits with a taller view | Not traced. Run-time check. |
 | Why the 3600x3120 picture sat at rows 552..2577 | Inferred: UI height 3129 against a 3120 buffer. Not proven. |
 
+## 10. Actor positions: the per-step snapshot, the blend and the hand-off to Snowdrop (added 2026-12-10)
+
+Static reading of the exe on disk only, **buildid 26941194**, sha256 `4716c421c7736387c5c8f219ba6d0597d9cc1a1124332b4f82eb323de49227ed`, 454,618,616 bytes, PE timestamp 1795643372. The game was not launched and no process was read. "Proven" means proven by reading the code. Nothing in this section has been seen live. **Addresses in this section are rvas in the 26941194 exe (the same as live rvas).** Rows in sections 1 to 9 were written for 26720422; around the framework they are this build minus 0x1A210 (checked by signature: TICK_UPDATE_CALLS_SCHEDULER 0x24DE103, TICK_STEP_SCHEDULER 0x24DE7A1, TICK_STEP_SCHEDULER_2 0x24DE7D6, TICK_INTERPOLATION_CHECK 0x24DE2B9, one match each). In this build plain code is the section named `.data1` and the protected code is `.srdata`, `.UBX2`, `.UBX4`. Every signature below matched exactly once in the executable sections with the pass's own scan; they are not in `tools\sigcheck.py` yet. Working files on RigB: `C:\VRLab\scratch\fable_anim_pass\` (FINDINGS.md, disassembly of each function named here, constrefs.txt, strings_all.txt, scripts). The questions and the answer in plain words are in FABLE_ANIM_CLOCK.md.
+
+### Short answers
+
+1. **Every moving thing shares one mechanism.** The world object W (`*(exe+0x8729428)`) keeps a list of "pickables to update" for this frame at W+0x220 (count +0x228). Rayman, enemies, lums, platforms and friezes are all pickables (class id 0x2371CC09 is the Pickable base; Actor 0x97CA628B and classes 0x5921DA17, 0x99BA2AA8, 0xA2E15233 derive from it). A pickable gets on the list when its update runs, and its update runs only inside the logic step loop.
+2. **On a frame with 0 logic steps the list is empty.** The blend apply (0x1A673F0) walks an empty list and the bridge to Snowdrop pushes nothing, so every moving thing keeps the transform of the frame before. That is the frozen frame, for the whole scene.
+3. **Each drawn instance keeps three transforms**: P0 (previous step) at instance+0x3A0, P1 (newest step) at +0x3E0, P2 (output) at +0x420, 64 bytes each, position at +0x30 of each. The snapshot (0x1A67340, once per logic step) shifts P1 to P0 and P2 to P1. The blend leaf (0xC87390) sets P2 = P1 with position = lerp(P0.pos, P1.pos, D8). **Only position is blended; rotation and scale come from the newest step.**
+4. **The push to Snowdrop** is 0xC85E20: it writes the 4x4 built from P2 into the Snowdrop entity's transform component (`*(exe+0x87442D8)`, component type id at 0x8A6060C).
+5. **Pose animation is separate and runs every frame**: 0x1A67540, called before the scheduler, walks the list of interpolated pickables at W+0xBF0 (count +0xBF8) and calls each one's virtual +0x150 (for an Actor: every component's virtual +0x80). This matches the runtime finding that the pose changes on every frame.
+6. **No second 60 Hz clock was found in plain code.** The scheduler is the only fixed-step accumulator. The 12 Hz double step seen with a forced 1/72 step per frame is not explained by code read here (candidates and the probe that decides are in FABLE_ANIM_CLOCK.md).
+
+### Order of one game frame (proven, static)
+
+```
+Snowdrop job 0x43EAAE0 (UbiArt gameplay)
+  0x2683CB0 game frame
+    0x24DE050 framework update
+      0x24DE0FE  0x1A67540(W)          per-frame component pass (pose), every frame
+      0x24DE103  scheduler 0x24DE720   steps, step length, blend D8
+      step loop (only if gameplay runs and steps > 0), per step:
+        ... 0x1A68950(W, step) world update -> 0x1A68A60 actor update in 5 groups (0x1A6C670)
+              per actor 0x1A6F210 -> registerForBridge 0x1A47550(W, pickable)
+        0x24DE4FA  0x1A67340(W)        SNAPSHOT: P0 <- P1 <- P2, once per step
+      0x24DE674  0x1A673F0(W, D8)      BLEND over W+0x220, every frame
+      fw vtable +0x28
+  0x2684310 -> 0x1A67620(W, 64)        moves pending registrations (W+0x280 / +0x288, lock W+0x298) into W+0x220, makes 64 jobs
+  64 x 0x26845A0 -> 0x1A678D0          BRIDGE: per listed pickable virtual +0x148, then per instance 0xC87280 (pose + push 0xC85E20)
+  0x26845B0 -> 0x1A67A50               clears W+0x220 and each pickable's in-list flag (+0x198)
+```
+
+A second entry, job 0x43EA830, runs 0x2683CB0 when byte 0x8D44A80 == 1.
+
+### Objects and fields
+
+| Object | How to reach it | Fields |
+|---|---|---|
+| World W | `*(exe + 0x8729428)`; rcx at the blend and snapshot calls | +0x220 / +0x228 handles of pickables to update this frame and count; +0x280 / +0x288 pending registrations and count, lock at +0x298; +0xBF0 / +0xBF8 interpolated pickables and count; +0x2A0 actor groups |
+| Handle to object | as 0x1A673F0 does it | `pool = *( *(exe+0x8728DF0) + (h & 0xF)*0x60 + 0x48 )`; valid when `*(uint32*)(pool + (h & 0xFFFFF0)) == h >> 24`; `obj = *(uint64*)(pool + (h & 0xFFFFF0) + 8)` |
+| Pickable | from a handle | +0x10 flags (bit 0x10 = may register); +0x190 instance holder; +0x198 in-list flag. Virtuals: +0x08 IsClass(id), +0x38 snapshot, +0x40 blend(t), +0x148 bridge update, +0x150 per-frame update |
+| Instance holder | `*(pickable + 0x190)` | +0x20 / +0x28 Snowdrop graphic instances and count; +0x30 further objects pushed with 0xC85E20 |
+| Graphic instance (constructor 0xBFF070) | holder list | +0x1C8 / +0x1D0 entity handle (type 1 / type 2); +0x284 state (push needs >= 2); +0x398 byte, 0 = push at once inside the blend (constructor default), 1 = pushed later by the bridge; **+0x3A0 P0, +0x3E0 P1, +0x420 P2** (4x4, position row at +0x30: P0.pos +0x3D0, P1.pos +0x410, P2.pos +0x450); +0x460 dirty byte (push needs 1) |
+| Framework | rsi inside 0x24DE050 (game object + 0x98) | same offsets as the table in section 4. The old singleton global has no references in this build |
+| Step globals | exe + | 0x87ECAA0 current step length (about 110 readers); 0x87ECA90 game time; 0x87ECAAC step counter (an actor stamped with it is not updated twice); 0x87ECAA4 scaled frame time (no readers in plain code); 0x8707630 raw frame time |
+
+Class vtables (IsClass at +0x08):
+
+| Class id | IsClass | Vtable | Snapshot +0x38 | Blend +0x40 | Bridge +0x148 | Per frame +0x150 |
+|---|---|---|---|---|---|---|
+| 0x2371CC09 Pickable | 0x1AA1C20 | 0x5A3B728 | 0x1A47410 | 0x1A474A0 | 0x1A4F000 | |
+| 0x97CA628B Actor | 0x19360C0 | 0x5A2B178 | 0x188AD40 (base, then components +0x30) | 0x188AD90 (base, then components +0x38 with t) | 0x188AF50 (base, then components +0x48) | 0x188AF00 (components +0x80) |
+| 0x5921DA17 | 0x193A520 | 0x5A30CA8 | base | base | base | |
+| 0x99BA2AA8 | 0x1A0F7E0 | 0x5A378A8 | base | base | 0x19A5C90 | |
+| 0xA2E15233 | 0x1A0FA30 | 0x5A37AE8 | base | base | base | |
+
+Base snapshot 0x1A47410 calls 0x1A011B0(holder), which runs 0xC87330 per instance (copies 0x80 bytes from +0x3E0 to +0x3A0). Base blend 0x1A474A0 calls 0x1A012D0(holder), which runs 0xC87390(instance, t) per instance. The blend leaf has a teleport guard: it does not lerp when the squared distance is not below the float at 0x53B2AD4.
+
+registerForBridge 0x1A47550(W, pickable): needs pickable+0x10 bit 0x10 and +0x198 == 0, then sets +0x198 = 1. If the calling thread's entry in the table at 0x8A5CA88 (indexed by thread slot x 8) is not 0xDF567129, or its entry at 0x8A5AA88 is not 0, the pickable goes to the pending list W+0x280 under the lock; otherwise straight into W+0x220. 17 callers: the actor update (0x1A6F2F2 in 0x1A6F210), Pickable setters 0x1A474B0, 0x1A48BE0, 0x1A4CF00, 0x1A4E1C0, 0x1A4E970, 0x1A4F090, 0x1A7F590, 0x1A7F950, 0x1A7FB80, 0x1B71EA0, 0x1B720A0, and 3 in protected code.
+
+Other writers of P2 (they set +0x460 and push): 0xBFAC10, 0xBFEDC0, 0xC4F990 (from 0x2690A70), 0xC67010 (SetTransform, slot 0 to 3, called only from PROTECTED 0xD184BE0), 0xCAC8D0, 0xCAD670, 0xC874B0. Which of them the actor logic uses each step was not found.
+
+### Table rows
+
+| Name | What it does | Address | Signature | Found by | Proven or assumed |
+|---|---|---|---|---|---|
+| ACTOR_BLEND_CALL | Framework update, after the step loop, every frame: `call 0x1A673F0` with rcx = W, xmm1 = D8 (fw+0xD8), rsi = framework. The call is at match+0x21 = 0x24DE674. **The fix goes here.** Must-have. | 0x24DE653 | `83 BE A8 00 00 00 02 75 1D F6 86 B4 00 00 00 01 74 14 48 8B 0D ?? ?? ?? ?? C5 FA 10 8E D8 00 00 00` | Read the framework update | Proven (static) |
+| ACTOR_SNAPSHOT_CALL | Step loop, once per logic step: `call 0x1A67340` with rcx = W (P0 <- P1 <- P2 for every interpolated pickable). The call is at match+0x19 = 0x24DE4FA. | 0x24DE4E1 | `83 BE A8 00 00 00 02 75 15 F6 86 B4 00 00 00 01 74 0C 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ??` | Same | Proven (static) |
+| ACTOR_BLEND_APPLY | Function entry: walks W+0x220 and calls virtual +0x40 (blend) with t on each pickable. Call it, do not patch it. | 0x1A673F0 | `41 56 56 57 53 48 83 EC 38 C5 F8 29 74 24 20 48 8B 05 ?? ?? ?? ?? 8B B8 20 02 00 00 48 85 FF 0F 84 ?? ?? ?? ??` | Target of ACTOR_BLEND_CALL | Proven (static) |
+| ACTOR_SNAPSHOT_APPLY | Function entry: walks W+0xBF0 and calls virtual +0x38 (snapshot). | 0x1A67340 | `41 56 56 57 53 48 83 EC 28 8B B9 F0 0B 00 00 48 85 FF 0F 84 ?? ?? ?? ??` | Target of ACTOR_SNAPSHOT_CALL | Proven (static) |
+| BRIDGE_REGISTER | registerForBridge(W, pickable), function entry. Puts a pickable on this frame's list (or the pending list from other threads). | 0x1A47550 | `56 57 53 48 83 EC 20 F6 42 10 10 74 09 83 BA 98 01 00 00 00 74 08 48 83 C4 20 5B 5F 5E` | Writers of W+0x220 | Proven (static) |
+| INSTANCE_BLEND_LEAF | Per instance: P2 = P1, P2.pos = lerp(P0.pos, P1.pos, t), +0x460 = 1, and pushes at once when +0x398 == 0. Function entry. | 0xC87390 | `48 83 EC 48 C5 78 29 4C 24 30 C5 78 29 44 24 20 C5 F8 29 7C 24 10 C5 F8 29 34 24 4C 8D 81 E0 03 00 00 48 8D 91 F0 03 00 00 48 8D 81 00 04 00 00` | Callee chain of the Pickable blend virtual | Proven (static) |
+| INSTANCE_SNAPSHOT_LEAF | Per instance: copies P1, P2 down to P0, P1. Function entry. | 0xC87330 | `C5 FC 10 81 E0 03 00 00 C5 FC 11 81 A0 03 00 00 C5 F8 28 81 00 04 00 00 C5 F8 29 81 C0 03 00 00` | Callee chain of the Pickable snapshot virtual | Proven (static) |
+| INSTANCE_PUSH | Writes the instance's world matrix (from P2 and the parent, built by 0xC851B0) into the Snowdrop entity's transform component and marks it changed (0x3279500). Needs +0x460 == 1 and +0x284 >= 2. Function entry. **This is where a drawn transform reaches the renderer.** | 0xC85E20 | `41 56 56 57 53 48 81 EC 78 01 00 00 40 B6 01 80 B9 60 04 00 00 01 0F 85 ?? ?? ?? ?? 8B 81 84 02 00 00 83 F8 02 0F 8C ?? ?? ?? ??` | Callee of the blend leaf | Proven (static) |
+| BRIDGE_UPDATE | Bridge job body (64 jobs per frame): per listed pickable virtual +0x148, then the holder's instances (0x1A01060, 0xC87280). Function entry. | 0x1A678D0 | `41 57 41 56 56 57 53 48 83 EC 20 89 D7 48 89 CE 48 8B 1D ?? ?? ?? ?? 8B 81 3C 09 00 00` | Asserts naming the list | Proven (static) |
+| BRIDGE_PREPARE | Moves pending registrations into W+0x220 and makes the bridge jobs (W, 64). Function entry. Runs after the framework update, so after the blend. | 0x1A67620 | `41 57 41 56 41 54 56 57 53 48 83 EC 28 89 D6 48 89 CF 48 8D 99 98 02 00 00 48 89 D9 E8 ?? ?? ?? ??` | Same | Proven (static) |
+| BRIDGE_CLEAR | Clears W+0x220 and every listed pickable's +0x198. Function entry. End of the frame's hand-off. | 0x1A67A50 | `41 57 41 56 56 57 53 48 83 EC 20 48 8B 3D ?? ?? ?? ?? 8B 9F 20 02 00 00` | Same | Proven (static) |
+| GAMEFRAME_JOB_ORDER | In job 0x43EAAE0: the game frame call, then `0x1A67620(W, 0x40)`. Shows the order "framework update, then bridge". | 0x43EAB31 | `E8 ?? ?? ?? ?? 48 89 F1 BA 40 00 00 00 E8 ?? ?? ?? ??` | Callers of the game frame | Proven (static) |
+| GAMEFRAME_CALLS_FRAMEWORK | In the game frame 0x2683CB0: loads the framework (game+0x98) and calls its update. | 0x2683E36 | `48 8B 8E 98 00 00 00 83 BE B0 00 00 00 00 0F 9F C2 E8 ?? ?? ?? ??` | Callers of the framework update | Proven (static) |
+
+The signatures for function entries start at the function's first byte. None of these functions is protected; hook the call sites or call the functions, do not patch inside them.
+
+### 1/60 and 60.0 in plain code (109 referencing functions, list in constrefs.txt on RigB)
+
+| Function | What it does with it | Matters for the hitch? |
+|---|---|---|
+| 0x24DE720 scheduler | the only accumulator loop | yes, known |
+| 0x18ED870 | velocity = position delta x 60 (assumes each call is 1/60 s) | speed error when the step is not 1/60 (1.2 times at 1/72) |
+| 0x1A74B80, 0x1A737B0 | timeline: t += rate x dt, frame = round(t x 60) | scripted motion is quantised to 60 frames a second; not a 6-frame cadence by itself |
+| 0x18AA160, 0x18AA1F0 | animation event window, frame = round(t x 60) | events only |
+| 0x1A7BC50, 0x1A7E710, 0x1A7B110 | clip lengths in frames | no |
+| 0x35C5C90 (Snowdrop) | sub-steps n = min(5, floor(dt x 60)), else one step of dt; no accumulator | no |
+| 0xC2F150 | smoothing 1 - (1 - a)^(dt x 60), correct for any dt | no |
+| 0xC70FA0, 0xC71220, 0xC8A950, 0xCA4120, 0xCA6230, 0xCB3C00, 0xCC14B0 | bridge fade timers on the raw frame time | no |
+
+Protected code was not covered.
+
+### Not found
+
+| Item | State |
+|---|---|
+| A second fixed 60 Hz accumulator outside the scheduler | None in plain code. Protected code not read. |
+| What explains the 12 Hz double step with one forced 1/72 step per frame | Not found. Probe P2 in FABLE_ANIM_CLOCK.md decides between "the logic's own position is uneven" and "something rewrites P2 after the blend". |
+| Which setter the actor logic uses to write P2 each step | Not found (protected caller or virtual). |
+| Who fills W+0xBF0 (the interpolated pickables list) | Not found in plain code. |
+| Whether registrations from the actor update go straight to W+0x220 or to the pending list | Depends on the thread check in 0x1A47550. If pending, they reach the list after the blend has run. Probe P1 decides. |
+| Why the render shows the transform one frame late | Not traced: whether the render reads the entity transforms before job 0x43EAAE0 writes them, or through a double buffer behind `*(exe+0x87442D8)`. Probe P3. |
+| Readers of framework fields through a global, readers of 0x87ECAA4 | None found. |
+
 ## Not found or not verified, in one list
 
 | Item | State |
