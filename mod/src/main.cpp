@@ -228,7 +228,20 @@ static std::atomic<int> g_camOverride{1};   // 1: full 3D view, eyes from the he
 static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Screen
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
-static std::atomic<float> g_tickHz{0};
+static std::atomic<float> g_tickHz{0}, g_tickInterp{-1};
+// Lab `tickhz n [interp]` (build 22 probe): the framework's step scheduler is called from the framework update at a call
+// site (TICK_UPDATE_CALLS_SCHEDULER, HOOK_MAP); after it runs, the step count is set to 1 and the step length to 1/n, so
+// the game ticks once per headset frame. interp >= 0 also sets the blend factor (fw+0xD8). 0 = the game's own schedule.
+typedef uint64_t(__fastcall* SchedFn)(uint8_t*);
+static SchedFn g_origSched;
+static std::atomic<uint64_t> g_schedCalls{0};
+static uint64_t __fastcall SchedHook(uint8_t* fw) {
+  uint64_t r = g_origSched(fw);
+  g_schedCalls++;
+  float hz = g_tickHz.load();
+  if (hz > 0 && fw) { *(int*)(fw + 0xC0) = 1; *(float*)(fw + 0xCC) = 1.f / hz; if (g_tickInterp.load() >= 0) *(float*)(fw + 0xD8) = g_tickInterp.load(); }
+  return r;
+}
 static std::atomic<float> g_sharpen{-1.f};
 static std::atomic<int> g_rtLight{-1};  // ray traced lighting in VR: -1 the game's, 0 off, 1 on (menu row, Steve 2026-12-08)
 static std::atomic<uint32_t> g_gameFrameNo{0};  // FrameHook calls (game frames)
@@ -525,7 +538,6 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
 
   // Lab `tickhz n` (build 22 probe): the framework's fixed logic step (fw+0xCC, 1/60) set to 1/n before each frame, so the
   // game could tick once per headset frame. 0 leaves the game's own step. Game speed must be checked by a timed run.
-  if (g_tickHz.load() > 0 && g_fwSingleton && *g_fwSingleton) *(float*)(*g_fwSingleton + 0xCC) = 1.f / g_tickHz.load();
   uint64_t r = g_origFrame(appv, a2, a3, a4);
   LARGE_INTEGER post; QueryPerformanceCounter(&post);
 
@@ -1376,7 +1388,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
-  else if (c == "tickhz") { g_tickHz = (float)atof(arg); Log("CMD logic step %s", g_tickHz.load() > 0 ? "set per frame" : "game's own"); }
+  else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
   else if (c == "sharpen") { g_sharpen = (float)atof(arg); Log("CMD sharpening %.2f", (float)g_sharpen); }
@@ -1539,6 +1551,7 @@ static DWORD WINAPI StartThread(void*) {
   }
   FindOnce(s60);
   uint8_t* pTick = FindOnce(sTick);
+  if (pTick) { extern bool PatchCall(uint8_t*, void*, void**); void* o = nullptr; if (PatchCall(pTick + 3, (void*)&SchedHook, &o)) g_origSched = (SchedFn)o; Log("TICK scheduler call %s", g_origSched ? "hooked (lab tickhz)" : "NOT hooked"); }
   uint8_t* pStereo = FindOnce(sStereo);
   if (pStereo) { g_stereoMode = (int32_t*)RipTarget(pStereo + 14, pStereo + 18); Log("GLOBAL stereo mode exe+%X (HOOK_MAP 8CFFB64) now %d", (unsigned)((uint8_t*)g_stereoMode - g_base), *g_stereoMode); }
   uint8_t* pEye = FindOnce(sEye);

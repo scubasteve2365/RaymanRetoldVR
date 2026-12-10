@@ -627,3 +627,21 @@ Scores: lab `rbscore` in native stereo (capture on with `rbcap 1`), tools/rb_swe
 - Build 21 (22:55): with Stereo=1 saved in the ini, the setting did nothing at game start (engine went mono before the first native frame, so the eye textures were never made and nothing was rebuilt; RBGPU rebuilt 0). Fix: StereoPoll applies Rebuilt Stereo only once the eye textures exist (checked at settings apply and every TICK). Verified: EYES own eye textures 22:55:24.406, REBUILD mode 2 at 22:55:24.695, RBGPU rebuilt 144 per 2 s in play.
 - Pause in Rebuilt Stereo: works, stereo check dx -54 px, dy 0. The paused scene's fade-out can differ a little in brightness between the eyes in a single snapshot (the held picture is one tick old). Not verified in a headset.
 - RigA log buildid 26941194 = RigB (22:59).
+
+## Steve's build 21 run and build 22 dev checks (RigA 2026-12-09 17:31 to 17:38, `riga_20261209_175538`, fpsVR `History_1796837494`; RigB 18:44 to 18:50, buildid 26941194)
+
+Steve: Rebuilt Stereo "almost feels mono", Performance rows cut off, jerkiness and instability even at a solid 72.
+
+| Measure (RigA log, 2 s windows at 72 fps) | Native (120) | Rebuilt Stereo (49) |
+|---|---|---|
+| begin to picture ready, median | 11.33 ms of 13.89 | 5.62 ms |
+| windows with a frame over 20 ms | 13 | 1 |
+| pace wait per window, median | 0 ms | 561 ms |
+
+- fpsVR: 1943 of 27292 frames reprojected (7.1 %), GPU avg 5.1 ms, app CPU avg 11.6 ms. Native has about 2.5 ms of slack, so spikes get reprojected while the game still counts 72.
+- Eye spacing on RigA: 0.064 game units (World size 100 %), views match Streamline (RBCAM 0.000).
+- RigB at Steve's settings (World size 100, Screen distance 1.65, faketan 1.084 0.943 0.879 0.879), standing in the treehouse: Native stereo_check dx median -66, 10..90 % -84..-54; Rebuilt -66, -84..-47 and -84..-44; dy 0 in all. Sharpness (Laplacian variance) Native 312 / 311, Rebuilt 300 / 318 and 303 / 317. So Rebuilt's depth is the same as Native's standing still; "feels mono" is not missing parallax. Not explained yet.
+- Views: with symX each eye is a symmetric view turned inward; at Steve's tangents the half width is tan(atan(1.084) + atan(0.032 / 1.65)) = 1.124, so 2.247 wide against the headset's 2.027: 10.9 % more pixels across than the lens needs.
+- Engine stereo cost (build 8 notes): two full views, 2.05x one view, nothing shared. A view pair made by the mod would cost the same unless shadows or culling were shared.
+- Logic tick: writing fw+0xCC per frame did nothing (the scheduler writes 1/60 as an immediate every frame, TICK_STEP_SCHEDULER_2). Build 22 dev hooks the scheduler's call site (TICK_UPDATE_CALLS_SCHEDULER, PatchCall) and, with lab `tickhz 72`, sets one step of 1/72 per frame. Built, not tested: the relaunch at 18:50 stuck on Steam's ShowInterstitials again although the Ubisoft launcher had been closed (ubi_clean 18:49:50 and 18:50:20, game removed 18:49:44).
+- Menu: 5 rows at a time with "more above" / "more below"; menusnap m1/m2 on RigB show Stereo..Shadows and DLSS model..Water. Verified.
