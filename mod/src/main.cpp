@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 23 (2026-12-10, motion timing test row)";
+static const char* kBuild = "build 24 (2026-12-10, mono up/down view fix)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
@@ -671,6 +671,7 @@ static thread_local int t_eye = -1;
 static std::atomic<int> g_camLog{0};        // log the next n eye camera records
 static std::atomic<float> g_worldScale{4.0f};  // game units per metre of head movement and eye distance (menu World size = 100 / this)
 static std::atomic<int> g_backSign{-1};     // +1: row 2 of the camera matrix points back (OpenXR +Z); -1: it points forward (measured: camera at z -13 looks at the z 0 play plane with row 2 z +0.99)
+static std::atomic<int> g_monoVFix{1}; static std::atomic<float> g_monoAspect{0};  // mono up/down view fix (lab monovfix n [aspect])
 static std::atomic<int> g_fovHorizontal{1}; // the record's field of view is horizontal (1) or vertical (0); horizontal measured 2026-12-03 (object sizes vs a 90 x 90 view)
 static std::atomic<float> g_depth{1.0f};    // stage mode: eye offsets x Depth (Ori VR's Depth)
 static std::atomic<float> g_planeD{0.0f};   // stage mode: distance from the camera to the stage plane in game units (0 = where the view meets world z 0)
@@ -825,6 +826,8 @@ static void LogRecord(const char* tag, int eye, const uint8_t* r) {
   Log("CAM %s eye %d row0 %.3f %.3f %.3f %.3f | row1 %.3f %.3f %.3f %.3f | row2 %.3f %.3f %.3f %.3f | pos %.3f %.3f %.3f | near %.3f far %.1f fov %.4f aspect %.4f offset %.4f %.4f",
       tag, eye, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14],
       *(float*)(r + 0xF8), *(float*)(r + 0xFC), *(float*)(r + 0x100), *(float*)(r + 0x104), *(float*)(r + 0x108), *(float*)(r + 0x10C));
+  const float* p = (const float*)(r + 0x80);  // third matrix (projection?) as last built: its diagonal gives the drawn view
+  Log("CAM %s eye %d m80 diag %.4f %.4f %.4f %.4f | [2] %.4f %.4f | [8] %.4f %.4f %.4f %.4f", tag, eye, p[0], p[5], p[10], p[15], p[2], p[6], p[8], p[9], p[10], p[11]);
 }
 
 // Lab pose-lag test (posetest d mode): extra world yaw on the head, +d (mode 1), -d (mode 2) or alternating each game
@@ -989,6 +992,17 @@ static void OverrideEye(int eye, uint8_t* rec) {
   g_camSetAspect(rec, (t[0] + t[1]) / (t[2] + t[3]));
   alignas(16) float off[4] = {g_symX ? 0.f : g_offSignX * (t[1] - t[0]) / (t[0] + t[1]), g_offSignY * (t[2] - t[3]) / (t[2] + t[3]), 0, 0};  // signs measured in stage mode
   g_camSetOffset(rec, off);
+  // 2026-12-10 (RE_NOTES "Engine stereo vs plain mono"): with the engine in mono (Rebuilt Stereo, alternate eye) it
+  // ignores the record's up/down view and draws it from the sideways one at the picture's own shape, so the picture
+  // was about 13 % narrower up/down than the headset was told (the world bent when tilting). Tell the headset the view
+  // that is really drawn: symmetric up/down, sideways half / (eye width / eye height).
+  if (srcEye == 0 && g_monoVFix.load()) {
+    int ew = 0, eh = 0, ef = 0;
+    if (CaptureEyeInfo(&ew, &eh, &ef) && eh > 0) {
+      float a = g_monoAspect.load() > 0 ? g_monoAspect.load() : (float)ew / (float)eh;
+      t[2] = t[3] = (t[0] + t[1]) * 0.5f / a;
+    }
+  }
   float drawn[7] = {qe[0], qe[1], qe[2], qe[3], hp[v][4], hp[v][5], hp[v][6]};
   if (!g_pairMode) { XrSetDrawnView(v, drawn, t); return; }
   std::lock_guard<std::mutex> pl(g_pairLock);
@@ -1410,6 +1424,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
+  else if (c == "monovfix") { int n = 1; float a = 0; sscanf(arg, "%d %f", &n, &a); g_monoVFix = n; g_monoAspect = a; Log("CMD mono up/down view fix %d aspect %.4f (0 = eye picture shape)", n, a); }
   else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 blend 1, 3 blend 0, 4 alternate)", a); }
   else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
