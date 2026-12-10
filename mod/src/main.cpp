@@ -236,9 +236,60 @@ static std::atomic<int> g_tickFix{0}, g_tickFixLog{0};
 typedef uint64_t(__fastcall* SchedFn)(uint8_t*);
 static SchedFn g_origSched;
 static std::atomic<uint64_t> g_schedCalls{0};
+// Lab `stepfill n` (build 26, buildid 26941194 live rvas only): on a frame with 0 logic steps while the game runs, the
+// framework update skips the per-step hand-off phases (1A6D150 x3, 191E510, 1A707C0) that the paused path and every
+// step run, so the renderer gets no new moving things and Rayman freezes one frame in six at 72 Hz. 1: after the
+// framework's own post-step virtual (+0x28, called after the blend apply 1A673F0), run that hand-off on 0-step frames.
+static std::atomic<int> g_stepFill{0}, g_stepFillLog{0};
+static std::atomic<uint64_t> g_stepFillRuns{0};
+typedef int(__fastcall* FwV28Fn)(uint8_t*);
+static FwV28Fn g_origFwV28;
+static bool StepFillCheck() {
+  static int ok = -1;
+  if (ok < 0) {
+    uint8_t* c = g_base + 0x24DE5ED;  // call 1A707C0 at the end of the step body
+    ok = (c[0] == 0xE8 && (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) == 0x1A707C0) ? 1 : 0;
+    Log("STEPFILL code check %s", ok ? "ok" : "FAILED (other game version): off");
+  }
+  return ok == 1;
+}
+static int __fastcall FwV28Hook(uint8_t* fw) {
+  int r = g_origFwV28(fw);
+  if (g_stepFill.load() && fw && *(int*)(fw + 0xC0) == 0) {
+    uint8_t* b = g_base;
+    void* runner = *(void**)(b + 0x872AB40);
+    bool running = false;
+    if (runner) { auto f = (int(__fastcall*)(void*))(*(void***)runner)[6]; running = f(runner) != 0; }
+    if (running && r == 0) {
+      void* ph = *(void**)(b + 0x87EC708);
+      auto phase = (void(__fastcall*)(void*, int))(b + 0x1A6D150);
+      auto mid = (void(__fastcall*)(void*))(b + 0x191E510);
+      auto fin = (void(__fastcall*)(void*))(b + 0x1A707C0);
+      if (ph) {
+        phase(ph, *(int*)(b + 0x8161E38));
+        if (g_stepFill.load() != 2) { if (void* m = *(void**)(b + 0x872E530)) mid(m); }
+        phase(ph, *(int*)(b + 0x8165278));
+        phase(ph, *(int*)(b + 0x8161E34));
+        fin(ph);
+        g_stepFillRuns++;
+        if (g_stepFillLog > 0) { g_stepFillLog--; Log("STEPFILL ran hand-off on a 0-step frame (D8 %.3f)", *(float*)(fw + 0xD8)); }
+      }
+    }
+  }
+  return r;
+}
+static void StepFillInstall(uint8_t* fw) {
+  if (g_origFwV28 || !fw || !StepFillCheck()) return;
+  void** vt = *(void***)fw; DWORD old;
+  if (VirtualProtect(&vt[5], sizeof(void*), PAGE_READWRITE, &old)) {
+    g_origFwV28 = (FwV28Fn)vt[5]; vt[5] = (void*)&FwV28Hook; VirtualProtect(&vt[5], sizeof(void*), old, &old);
+    Log("STEPFILL framework vtable slot +0x28 hooked (was exe+%llX)", (unsigned long long)((uint8_t*)g_origFwV28 - g_base));
+  }
+}
 static uint64_t __fastcall SchedHook(uint8_t* fw) {
   uint64_t r = g_origSched(fw);
   g_schedCalls++;
+  if (g_stepFill.load() && !g_origFwV28) StepFillInstall(fw);
   float hz = g_tickHz.load();
   if (hz > 0 && fw) { *(int*)(fw + 0xC0) = 1; *(float*)(fw + 0xCC) = 1.f / hz; if (g_tickInterp.load() >= 0) *(float*)(fw + 0xD8) = g_tickInterp.load(); }
   // Lab `tickfix n` (2026-12-09): the game's blend factor is D8 = clamp(D8 + dt/step + 0.05 - steps, 0, 1) (scheduler
@@ -1437,6 +1488,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
   else if (c == "monovfix") { int n = 1; float a = 0; sscanf(arg, "%d %f", &n, &a); g_monoVFix = n; g_monoAspect = a; Log("CMD mono up/down view fix %d aspect %.4f (0 = eye picture shape)", n, a); }
   else if (c == "tracklog") { XrTrackLog(atoi(arg) > 0 ? atoi(arg) : 144); }
+  else if (c == "stepfill") { g_stepFill = atoi(arg); g_stepFillLog = 6; Log("CMD stepfill %d (runs so far %llu)", atoi(arg), g_stepFillRuns.load()); }
   else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 blend 1, 3 blend 0, 4 alternate)", a); }
   else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
