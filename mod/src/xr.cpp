@@ -693,7 +693,7 @@ static int64_t g_sentTarget, g_sentQpc; static uint32_t g_sentSeq; static int g_
 void XrNoteSentPose(int64_t target, int64_t qpc, uint32_t headSeq, int eye) { g_sentTarget = target; g_sentQpc = qpc; g_sentSeq = headSeq; g_sentEye = eye; g_sentValid = true; }
 static std::atomic<int> g_trackLog{0};
 void XrTrackLog(int n) { g_trackLog = n; Log("CMD per-frame tracking log for %d submits", n); }
-struct TrackStats { int n = 0, off[5] = {}, seqStep[4] = {}; double ageSum = 0, ageMax = 0, ivSum = 0, ivSq = 0, ivMax = 0, ivMin = 1e9, waitIvSq = 0, waitIvSum = 0; int waitN = 0; };
+struct TrackStats { int n = 0, ivN = 0, off[5] = {}, seqStep[4] = {}; double dstepSum = 0, dstepSq = 0; double ageSum = 0, ageMax = 0, ivSum = 0, ivSq = 0, ivMax = 0, ivMin = 1e9, waitIvSq = 0, waitIvSum = 0; int waitN = 0; };
 static TrackStats g_ts; static std::mutex g_tsLock;
 static void TrackSubmit(XrTime t) {
   static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f);
@@ -710,7 +710,8 @@ static void TrackSubmit(XrTime t) {
     int o = (int)lround(offP); o = o < -2 ? -2 : o > 2 ? 2 : o; g_ts.off[o + 2]++;
     g_ts.seqStep[step < 0 ? 3 : step > 2 ? 3 : step]++;
     g_ts.ageSum += age; if (age > g_ts.ageMax) g_ts.ageMax = age;
-    if (lastQ) { g_ts.ivSum += iv; g_ts.ivSq += iv * iv; if (iv > g_ts.ivMax) g_ts.ivMax = iv; if (iv < g_ts.ivMin) g_ts.ivMin = iv; }
+    if (lastT) { double ds = (double)(t - lastT) / (double)per; g_ts.dstepSum += ds; g_ts.dstepSq += ds * ds; }
+    if (lastQ) { g_ts.ivN++; g_ts.ivSum += iv; g_ts.ivSq += iv * iv; if (iv > g_ts.ivMax) g_ts.ivMax = iv; if (iv < g_ts.ivMin) g_ts.ivMin = iv; }
     g_ts.n++;
   }
   if (g_trackLog > 0) { g_trackLog--; Log("TRACKF pose for %+.2f periods vs submitted display | pose age %.2f ms | pose number %u (+%d) eye %d | since last submit %.2f ms | display step %.2f periods",
@@ -725,10 +726,10 @@ static void TrackWait(int64_t qpc) {
 static void TrackStatsLog() {
   TrackStats s; { std::lock_guard<std::mutex> l(g_tsLock); s = g_ts; g_ts = TrackStats(); }
   if (!s.n) return;
-  int m = s.n > 1 ? s.n - 1 : 1; double ivAvg = s.ivSum / m, ivSd = sqrt((std::max)(0.0, s.ivSq / m - ivAvg * ivAvg));
+  int m = s.ivN > 0 ? s.ivN : 1; double dAvg = s.dstepSum / m, dSd = sqrt((std::max)(0.0, s.dstepSq / m - dAvg * dAvg)); double ivAvg = s.ivSum / m, ivSd = sqrt((std::max)(0.0, s.ivSq / m - ivAvg * ivAvg));
   double wAvg = s.waitN ? s.waitIvSum / s.waitN : 0, wSd = s.waitN ? sqrt((std::max)(0.0, s.waitIvSq / s.waitN - wAvg * wAvg)) : 0;
-  Log("TRACK submits %d | pose predicted for display (periods from submitted) -2:%d -1:%d 0:%d +1:%d +2:%d | pose number step 0:%d 1:%d 2:%d other:%d | pose age avg %.2f max %.2f ms | submit spacing avg %.2f sd %.2f min %.2f max %.2f ms | xrWaitFrame spacing avg %.2f sd %.2f ms",
-      s.n, s.off[0], s.off[1], s.off[2], s.off[3], s.off[4], s.seqStep[0], s.seqStep[1], s.seqStep[2], s.seqStep[3], s.ageSum / s.n, s.ageMax, ivAvg, ivSd, s.ivMin < 1e8 ? s.ivMin : 0, s.ivMax, wAvg, wSd);
+  Log("TRACK submits %d | pose predicted for display (periods from submitted) -2:%d -1:%d 0:%d +1:%d +2:%d | pose number step 0:%d 1:%d 2:%d other:%d | pose age avg %.2f max %.2f ms | submit spacing avg %.2f sd %.2f min %.2f max %.2f ms | xrWaitFrame spacing avg %.2f sd %.2f ms | display time step avg %.2f sd %.2f periods",
+      s.n, s.off[0], s.off[1], s.off[2], s.off[3], s.off[4], s.seqStep[0], s.seqStep[1], s.seqStep[2], s.seqStep[3], s.ageSum / s.n, s.ageMax, ivAvg, ivSd, s.ivMin < 1e8 ? s.ivMin : 0, s.ivMax, wAvg, wSd, dAvg, dSd);
 }
 
 bool XrLocateEyes(float pose[2][7], float tans[2][4]) {

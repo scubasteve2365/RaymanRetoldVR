@@ -678,3 +678,13 @@ Method: grabeyes at rest and after a known head rotation (lab posetest, 5 and 10
 - The mono picture's shape: our record aspect 1.0158 (faketan 1/1/1/1 with the HUD turn) times the measured up/down zoom 1.135 = 1.153, the eye picture's shape 4208/3652 = 1.152. Build 24 (`monovfix`, on by default) sets the told up/down tangents in mono to sideways half / (eye width / eye height). Rebuilt Stereo itself uses the engine's own view-to-clip from the Streamline constants, so the rebuilt eye matched the drawn one; only what the headset was told was wrong.
 - In native, a third camera passes the camera hook each frame as engine eye 0: fov 1.2741 rad (73 deg), aspect 16:9, no offset, left as the game's. Probably the game's own flat view (culling or effects). Not followed up.
 - 11:31 and 11:43: launches failed, Ubisoft launcher_log: UbiServicesLogin 401 NotAuthorized, "Failed to login". Needs Steve to sign in to Ubisoft Connect on RigB.
+
+### Build 25 tracking log on RigB (2026-12-10 12:56, gameplay, SteamVR null headset at 72 Hz)
+
+Per 2 s (TRACK) and per frame (TRACKF), 4 windows of 144 submits:
+- Pose predicted for exactly the display time it was submitted for: 144 of 144 every window (offset 0 periods).
+- Pose number moved by exactly one every submit (no repeat, no skip): 144 of 144. So pose sent = pose drawn, and each frame has a new pose.
+- Pose age at submit 7.0 to 7.4 ms average, max 9.6 ms.
+- Submit spacing 13.98 to 14.01 ms average, occasional pairs of 24.7 then 8.1 ms (one late frame then a catch-up).
+- The submitted display times themselves step 0.72 and 1.43 periods alternately (10 and 20 ms) on RigB: the runtime's predicted display time is uneven here, although frames are submitted evenly. Likely RigB's null headset (window vsync), to be compared with Steve's Pimax run on RigA. If RigA does the same, each frame's head pose is predicted for a time 10 or 20 ms ahead while frames are shown every 13.9 ms: a head-motion judder at 36 Hz.
+- Stats fix after this run (build 25 as handed off): submit spacing sd was computed wrong (showed 0.00); TRACK now also logs display time step avg and sd.
