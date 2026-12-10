@@ -659,3 +659,19 @@ Steve: "feels more like a frame pacing issue or some sort of desync", not missed
 - 2026-12-10 06:44 (RigB, tickfix build sha c6746f8b... then build 23): camera move by cycle position, tickfix 0 / 1 / 2: flat in every mode (98 to 102 %), frame-to-frame 5.7 / 6.4 / 3.0 / 5.2 / 5.4 % (follows the render thread's alternating frame times, as before). So the game camera does not use D8. TICKFIX log for mode 1: D8 1.000, 0.838, 0.681, 0.519, 0.361, 0.204, then 1.000 on the no-step frame. The game's own D8 read at the camera: decrements alternate about 0.05 / 0.17 (e.g. 0.727, 0.552, 0.500, 1.000, 0.946, 0.769, 0.718, 0.539, 0.488) so it is uneven both every 6th frame and frame to frame. Even (build 23 row) read at the camera: 0.999, 0.832, 0.665, 0.502, 0.331, 0.164 every cycle.
 - What reads D8: not found. 0x24DE2B9 (TICK_INTERPOLATION_CHECK live) copies a 3-float vector from [[rva 87E69C0]+8]+0xAC into fw+0xE0 when mode 2 and the flag are set. Screenshots of the full 3D view can't show Rayman, so a headset A/B (build 23 "Motion timing") decides.
 - Steam stall cause found 06:52: a launch while SteamVR (AppID 250820) still runs from the previous session waits in "ShowInterstitials" with no dialog shown, and continued the moment `lab.py release` closed SteamVR. launch.py now closes leftover SteamVR first; 07:01 launch went through.
+
+### Engine stereo vs plain mono: does each draw our camera? (RigB 2026-12-10 11:00 to 11:30, build 23, buildid 26941194)
+
+Method: grabeyes at rest and after a known head rotation (lab posetest, 5 and 10 degrees yaw or pitch), then fit the half tangent that maps one picture onto the other with an exact rotation homography (scratchpad rotfov.py); fovscale.py for zoom between pictures.
+
+| Mode, declared view | Fit, sideways (yaw) | Fit, up/down (pitch) |
+|---|---|---|
+| Native stereo, symx 0, tan 1/1/1/1, +5 deg | 1.028 | 1.028 |
+| Native stereo, symx 0, tan 1/1/1/1, -10 deg | 0.996 | 0.986 |
+| Native stereo, symx 1, Pimax-like 1.084/0.943, 0.879 (drawn about 1.124 / 0.879) | 1.155 | 0.904 |
+| Mono (alteye 3), symx 0, tan 1/1/1/1, +5 deg | 1.028 | 0.904 |
+
+- Native stereo draws the camera we give it under head turn and tilt: within about 3 % both ways, sign of the error flips with the direction (measurement noise, Rayman animates). The engine's stereo is not bending the head-rotation geometry.
+- Plain mono does not: the up/down view is about 13 % narrower than asked (mono vs native at the same declared view: zoom x 1.00, y 1.13). In mono the engine ignores the record's up/down tangents (1/1/0.5/0.5 and 1/1/1.13/1.13 change nothing) and the sideways tangent sets both axes at a fixed aspect (0.5/0.5/1/1: zoom 1.97 both ways). So Rebuilt Stereo and alternate eye (both mono) show a picture stretched up/down against what the headset is told: the world bends when you tilt your head (Steve, build 23 Rebuilt). Fix needed: in mono, declare the view the engine really draws (or find the aspect it uses).
+- Sideways off-centre view via the record's offset fails in mono too (1.5/0.5/1/1: no clean shift, match 0.52), same as in stereo (build 4). Not a stereo-only term; the symx 1 inward turn stays the way to get lopsided lens views.
+- Mono pictures also show an untextured brown block in the lower left where native shows grass: something (culling or streaming) follows a different view in mono. Not followed up.
