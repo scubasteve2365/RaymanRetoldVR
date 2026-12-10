@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 22 (2026-12-09, menu scroll)";
+static const char* kBuild = "build 23 (2026-12-10, motion timing test row)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
@@ -250,7 +250,10 @@ static uint64_t __fastcall SchedHook(uint8_t* fw) {
     int steps = *(int*)(fw + 0xC0); float dt = *(float*)(fw + 0xC8), step = 1.f / 60.f;
     static double lag = 0;  // newest tick minus shown time, in ticks; D8 = 1 - lag
     float d8;
+    static int alt = 0;
     if (fix == 2) d8 = 1.f;
+    else if (fix == 3) d8 = 0.f;                    // lab: always one tick behind
+    else if (fix == 4) d8 = (alt ^= 1) ? 1.f : 0.f;  // lab: one tick back and forth every frame (shows what uses the blend)
     else {
       lag += steps - dt / step;
       if (lag < 0) lag = 0; if (lag > 1) lag = 1;
@@ -1407,7 +1410,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
-  else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 no blend)", a); }
+  else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 blend 1, 3 blend 0, 4 alternate)", a); }
   else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }

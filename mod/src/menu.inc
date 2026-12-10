@@ -34,6 +34,7 @@ struct Settings {
   float menuDist = 1.2f, menuWidth = 1.1f, menuDrop = 0.15f;  // m
   int hud3d = 0;             // the game's HUD in the 3D world: 0 on its own panel fixed in the room, 1 hidden, 2 in your view (follows your head)
   float hudSize = 1.0f;      // HUD panel width, x the screen's width
+  int tickBlend = 0;         // test row (build 23): 0 the game's blend between its 60 Hz ticks, 1 even blend (lab tickfix 1)
 };
 static Settings g_set;
 static std::string IniPath() { return g_gameDir + "\\RaymanRetoldVR.ini"; }
@@ -55,7 +56,7 @@ static void SettingsLoad() {
   g_set.rtLight = IniF("RayTracedLighting", (float)d.rtLight) != 0 ? 1 : 0;
   g_set.stereo = IniF("Stereo", (float)d.stereo) != 0 ? 1 : 0;
   g_set.postScale = (int)IniF("DlssOutputSize", (float)d.postScale); g_set.dlssModel = IniF("DlssModel", (float)d.dlssModel) != 0 ? 1 : 0;
-  g_set.shadows = (int)IniF("Shadows", (float)d.shadows); g_set.fog = (int)IniF("Fog", (float)d.fog); g_set.refl = (int)IniF("ReflectionProbes", (float)d.refl); g_set.water = (int)IniF("Water", (float)d.water);
+  g_set.shadows = (int)IniF("Shadows", (float)d.shadows); g_set.fog = (int)IniF("Fog", (float)d.fog); g_set.refl = (int)IniF("ReflectionProbes", (float)d.refl); g_set.water = (int)IniF("Water", (float)d.water); g_set.tickBlend = IniF("TickBlend", (float)d.tickBlend) != 0 ? 1 : 0;
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
@@ -67,7 +68,7 @@ static void SettingsLoad() {
 }
 static void SettingsSave() {
   IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight); IniW("Stereo", (float)g_set.stereo);
-  IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water", (float)g_set.water);
+  IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water", (float)g_set.water); IniW("TickBlend", (float)g_set.tickBlend);
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
@@ -84,6 +85,7 @@ void StereoPoll() {
 static void SettingsApply() {
   XrSetScreen(g_set.stageDist, g_set.stageWidth);
   g_panelMode = g_set.screenMode;
+  g_tickFix = g_set.tickBlend;
   g_hud3d = g_set.hud3d == 2;
   HudSetMode(g_set.hud3d == 0);
   XrSetUiPanel(g_set.hud3d != 2, 0, g_set.hudSize);
@@ -217,12 +219,12 @@ static void SnapshotStart() { CreateThread(nullptr, 0, SnapshotThread, nullptr, 
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater, rStereo };
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater, rStereo, rTickBlend };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
     {"General", {{"Game picture", kValue, rScreenMode}, {"Game HUD in 3D", kValue, rHud3d}, {"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
     {"View", {{"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Sharpening", kValue, rSharpen}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"HUD size", kValue, rHudSize}}},
-    {"Performance", {{"Stereo", kValue, rStereo}, {"Ray traced lighting", kValue, rRtLight}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Shadows", kValue, rShadows}, {"Fog", kValue, rFog}, {"Reflection probes", kValue, rRefl}, {"Water", kValue, rWater}}},
+    {"Performance", {{"Stereo", kValue, rStereo}, {"Motion timing", kValue, rTickBlend}, {"Ray traced lighting", kValue, rRtLight}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Shadows", kValue, rShadows}, {"Fog", kValue, rFog}, {"Reflection probes", kValue, rRefl}, {"Water", kValue, rWater}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
 };
 static std::atomic<bool> g_padSwallow{false}, g_keysSwallow{false};
@@ -243,6 +245,7 @@ static std::string RowValue(int id) {
     case rSharpen: snprintf(b, sizeof b, "%.1f", g_set.sharpen); break;
     case rRtLight: snprintf(b, sizeof b, "%s", g_set.rtLight ? "On" : "Off"); break;
     case rStereo: snprintf(b, sizeof b, "%s", g_set.stereo ? "Rebuilt Stereo" : "Native"); break;
+    case rTickBlend: snprintf(b, sizeof b, "%s", g_set.tickBlend ? "Even" : "Game's"); break;
     case rPostScale: if (g_set.postScale) snprintf(b, sizeof b, "%d%%", g_set.postScale); else snprintf(b, sizeof b, "Game's (87.5%%)"); break;
     case rDlssModel: snprintf(b, sizeof b, "%s", g_set.dlssModel ? "Older (F)" : "Game's (J)"); break;
     case rShadows: snprintf(b, sizeof b, "%s", PerfLabel(kShadowV, kShadowN, 5, g_set.shadows)); break;
@@ -269,6 +272,7 @@ static std::string RowHelp(int id) {
     case rShadows: return "The game's shadow quality. Off saves about 1 ms a frame on RigB, Low about 0.2 ms. Game's leaves the game's own setting.";
     case rFog: return "The game's fog and light shafts. Off saves about 0.5 ms a frame on RigB. Game's leaves the game's own setting.";
     case rRefl: return "The game's reflection probes. Off saves about 0.7 ms a frame on RigB. Game's leaves the game's own setting.";
+    case rTickBlend: return "Test: the game moves in 60 steps a second and blends between them for 72 Hz. Its blend comes up short on every 6th frame. Even spreads the steps evenly over the frames. Compare both while running.";
     case rWater: return "The game's water quality. Lowest saves about 0.4 ms a frame on RigB. Game's leaves the game's own setting.";
     case rStereo: return "Native: the game draws both eyes every frame (sharpest, costs the most). Rebuilt Stereo: the game draws one eye a frame, left then right, and the other eye is rebuilt from depth for the same moment (much faster; edges of moving things can show small errors). Changes at once.";
     case rRtLight: return "The game's ray traced lighting. On: richer shading and water reflections. Off: flatter, brighter picture, about 2 ms faster per frame. Changes at once.";
@@ -437,6 +441,7 @@ static bool MenuChange(int dir, bool select) {
       case rSharpen: step(g_set.sharpen, 0.1f, 0.0f, 1.5f); break;
       case rRtLight: g_set.rtLight = !g_set.rtLight; break;
       case rStereo: g_set.stereo = !g_set.stereo; break;
+      case rTickBlend: g_set.tickBlend = !g_set.tickBlend; break;
       case rPostScale: PerfCycle(g_set.postScale, kPostV, 8, dir); break;
       case rDlssModel: g_set.dlssModel = !g_set.dlssModel; break;
       case rShadows: PerfCycle(g_set.shadows, kShadowV, 5, dir); break;
