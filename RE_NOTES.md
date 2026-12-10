@@ -688,3 +688,19 @@ Per 2 s (TRACK) and per frame (TRACKF), 4 windows of 144 submits:
 - Submit spacing 13.98 to 14.01 ms average, occasional pairs of 24.7 then 8.1 ms (one late frame then a catch-up).
 - The submitted display times themselves step 0.72 and 1.43 periods alternately (10 and 20 ms) on RigB: the runtime's predicted display time is uneven here, although frames are submitted evenly. Likely RigB's null headset (window vsync), to be compared with Steve's Pimax run on RigA. If RigA does the same, each frame's head pose is predicted for a time 10 or 20 ms ahead while frames are shown every 13.9 ms: a head-motion judder at 36 Hz.
 - Stats fix after this run (build 25 as handed off): submit spacing sd was computed wrong (showed 0.00); TRACK now also logs display time step avg and sd.
+
+## Build 25 on RigA, Steve's head tracking run (2026-12-10 13:03 to 13:05, buildid 26941194)
+
+Log `riga_20261210_130632_RaymanRetoldVR.log`, fpsVR `History_1796907793` (Pimax Dream Air, SteamVR 2.19.6, 72 Hz, eyes 3760x3264, 10181 frames, 751 reprojected, 0 dropped).
+
+**The mod's tracking chain is clean on RigA.** Every TRACK window in Native: pose predicted for the exact display time it was submitted for (offset 0), pose number step 1, pose age 5 to 7 ms, submit spacing 13.89 ms sd 0.1 to 0.6, xrWaitFrame spacing 13.89, display time step exactly 1.00 period sd 0.00. (RigB's 10/20 ms alternation does not happen on RigA.) TICK: 72.0 fps, frame max 14.2 to 14.9 ms.
+
+**But the GPU was over budget in the first Native minute.** fpsVR per second (GPU avg, compositor new frames byte 7):
+
+| Time | Mode | fpsVR GPU avg ms | new frames/s | mod begin-to-picture-ready ms |
+|---|---|---|---|---|
+| 13:03:41 to 13:04:36 | Native, Game's timing | 13.8 rising to 22.6 | 52 to 72 | 13.1 to 13.2 flat |
+| 13:04:37 to 13:04:53 | Rebuilt | 21 to 22.6 | 56 to 72 | 13.2 |
+| 13:04:56 to 13:05:35 | Native (Even from 13:05:00) | 7.1 to 7.8 | 72 every second | 7.0 to 7.7 |
+
+So SteamVR reprojected through the first part, which fits "world not locked". The GPU drop came with the stereo toggles at 13:04:53 to 13:04:56, before Even was set (13:05:00), so Even is not the cause. Same level throughout (no state change after 13:03:41). The rise over a minute and the drop on a mode toggle point at something in the mod piling up GPU work; not verified. Next: reproduce on RigB (Native 60 s in a level, watch picture-ready, toggle, compare).
