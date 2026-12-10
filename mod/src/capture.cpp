@@ -124,6 +124,63 @@ static bool EnsureEyeTex(const D3D12_RESOURCE_DESC& like) {
   return true;
 }
 
+static void WriteBmp(const std::wstring& path, const uint8_t* data, UINT pitch, UINT w, UINT h, int format);
+// ---- lab: grabseq, a strip of the left eye on n consecutive frames, for motion cadence (build 26) ----
+struct SeqBuf { ID3D12Resource* buf = nullptr; D3D12_PLACED_SUBRESOURCE_FOOTPRINT print{}; uint64_t present = 0; double ms = 0; };
+static std::mutex g_seqLock;
+static std::vector<SeqBuf> g_seq;
+static std::atomic<int> g_seqNext{-1}, g_seqY0{0}, g_seqH{0}, g_seqDone{0};
+static std::wstring g_seqName;
+static void SeqCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* eye, const D3D12_RESOURCE_DESC& d) {
+  int i = g_seqNext.load();
+  if (i < 0) return;
+  std::lock_guard<std::mutex> l(g_seqLock);
+  if (i >= (int)g_seq.size()) return;
+  SeqBuf& b = g_seq[i];
+  UINT y0 = (UINT)g_seqY0.load(), h = (UINT)g_seqH.load();
+  if (y0 + h > d.Height) { y0 = 0; h = d.Height < h ? d.Height : h; }
+  if (!b.buf) {
+    D3D12_RESOURCE_DESC sd = d; sd.Height = h; UINT64 total = 0;
+    g_device->GetCopyableFootprints(&sd, 0, 1, 0, &b.print, nullptr, nullptr, &total);
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = total; bd.Height = 1; bd.DepthOrArraySize = 1;
+    bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(g_device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&b.buf)))) { Log("GSEQ no buffer"); g_seqNext = -1; return; }
+  }
+  D3D12_TEXTURE_COPY_LOCATION to{}, from{};
+  to.pResource = b.buf; to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; to.PlacedFootprint = b.print;
+  from.pResource = eye; from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; from.SubresourceIndex = 0;
+  D3D12_BOX box{0, y0, 0, (UINT)d.Width, y0 + h, 1};
+  g_origCopyRegion(list, &to, 0, 0, 0, &from, &box);
+  LARGE_INTEGER q, f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f);
+  b.present = g_presents.load(); b.ms = q.QuadPart * 1000.0 / f.QuadPart;
+  Log("GSEQ %d t %.3f present %llu", i, b.ms, b.present);
+  if (i + 1 >= (int)g_seq.size()) { g_seqNext = -1; g_seqDone = 1; } else g_seqNext = i + 1;
+}
+static void SeqWrite() {
+  if (!g_seqDone.load()) return;
+  std::lock_guard<std::mutex> l(g_seqLock);
+  if (g_seq.empty() || g_presents.load() < g_seq.back().present + 8) return;
+  g_seqDone = 0;
+  for (size_t i = 0; i < g_seq.size(); i++) {
+    SeqBuf& b = g_seq[i]; void* p = nullptr;
+    if (b.buf && SUCCEEDED(b.buf->Map(0, nullptr, &p))) {
+      wchar_t nm[32]; swprintf(nm, 32, L"_%03zu.bmp", i);
+      WriteBmp(g_seqName + nm, (const uint8_t*)p, b.print.Footprint.RowPitch, b.print.Footprint.Width, b.print.Footprint.Height, b.print.Footprint.Format);
+      b.buf->Unmap(0, nullptr);
+    }
+    if (b.buf) b.buf->Release();
+  }
+  Log("GSEQ written %zu strips to %ls_*.bmp", g_seq.size(), g_seqName.c_str());
+  g_seq.clear();
+}
+void CaptureGrabSeq(const wchar_t* base, int n, int y0, int h) {
+  std::lock_guard<std::mutex> l(g_seqLock);
+  if (!g_seq.empty()) { Log("GSEQ busy"); return; }
+  g_seqName = base; g_seq.resize(n > 0 && n <= 240 ? n : 60); g_seqY0 = y0; g_seqH = h > 0 ? h : 96; g_seqDone = 0; g_seqNext = 0;
+  Log("GSEQ armed %zu frames, rows %d..%d", g_seq.size(), y0, y0 + g_seqH.load());
+}
+
 static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, const D3D12_RESOURCE_DESC& d) {
   int e = g_eyeThisFrame++;
   if (e > 1 || !EnsureEyeTex(d)) return;
@@ -136,6 +193,7 @@ static void EyeCopy(ID3D12GraphicsCommandList* list, ID3D12Resource* gameEye, co
   g_origCopyResource(list, g_eyeTex[e], gameEye);
   for (auto& x : b) std::swap(x.Transition.StateBefore, x.Transition.StateAfter);
   list->ResourceBarrier(2, b);
+  if (e == 0) SeqCopy(list, g_eyeTex[0], d);
   if (e == 1) UiCopy(list);  // both eyes' UI passes are done by the right eye's copy
   if (e == 1 && g_uiGrabReq.load()) {  // lab: uigrab saves the HUD panel's texture when the HUD is on its own panel
     int hw, hh, hf;
@@ -608,6 +666,7 @@ static void OnPresent(IDXGISwapChain* chain) {
       g_grabs.erase(g_grabs.begin() + i);
     }
   }
+  SeqWrite();
   if (std::wstring* p = g_snapPath.exchange(nullptr)) { Snap(chain, *p); delete p; }
 }
 

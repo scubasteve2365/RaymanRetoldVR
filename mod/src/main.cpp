@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 25 (2026-12-10, head tracking log)";
+static const char* kBuild = "build 26 (2026-12-10, motion cadence strips)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
@@ -1481,6 +1481,11 @@ static void HandleCommand(const std::string& line) {
     else { CaptureSnap(w.c_str()); Log("CMD snap -> %s", path.c_str()); }
   }
   else if (c == "trace") { CaptureTrace(atoi(arg) > 0 ? atoi(arg) : 1); Log("CMD trace copies for %d frames", atoi(arg) > 0 ? atoi(arg) : 1); }
+  else if (c == "grabseq") {  // grabseq <frames> <first row> <rows> [name]: left eye strip on consecutive frames
+    int n = 60, y0 = 1500, h = 96; char nm[64] = "seq"; sscanf(line.c_str(), "%*s %d %d %d %63s", &n, &y0, &h, nm);
+    std::string path = SnapDir() + "/" + nm; std::wstring w(path.begin(), path.end());
+    CaptureGrabSeq(w.c_str(), n, y0, h);
+  }
   else if (c == "grabeyes") {
     std::string path = (SnapDir() + "/") + (a.empty() ? std::string("eyes") : a);
     std::wstring w(path.begin(), path.end());

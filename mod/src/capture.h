@@ -13,6 +13,7 @@ void CaptureTrace(int frames);
 void CaptureGrabCopy(int index, const wchar_t* path);
 // Grabs both per-eye copies (CopyResource of a full-size image) of the next frame to <base>_0.bmp and <base>_1.bmp.
 void CaptureGrabEyes(const wchar_t* base);
+void CaptureGrabSeq(const wchar_t* base, int n, int y0, int h);
 // VR eyes: with Stereo3D mode 4 on, copy each eye's finished image into our own texture every frame, and at each
 // Present with both eyes call callback(left, right) (textures in COPY_SOURCE).
 void CaptureEyes(bool on, void (*callback)(void*, void*));
