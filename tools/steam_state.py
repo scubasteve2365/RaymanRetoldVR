@@ -104,10 +104,12 @@ def main():
         lines.append(f"STEAMSTATE FAIL unknown account {sid}")
         ok = False
 
+    # Steve 2026-12-09: Steam must be Online before every Rayman launch.
     if u.get("WantsOfflineMode") == "1":
-        lines.append("STEAMSTATE ok   WantsOfflineMode 1")
+        lines.append("STEAMSTATE FAIL WantsOfflineMode 1: Steam is in offline mode, Steve wants it Online for Rayman launches")
+        ok = False
     else:
-        lines.append(f"STEAMSTATE info WantsOfflineMode {u.get('WantsOfflineMode')} (online, allowed by Steve 2026-12-03)")
+        lines.append(f"STEAMSTATE ok   WantsOfflineMode {u.get('WantsOfflineMode')} (online mode)")
 
     # connection_log: any "Logged On" since steam.exe started means it is online now.
     try:
@@ -132,13 +134,30 @@ def main():
             if m2:
                 state = m2.group(1)
         lines.append(f"STEAMSTATE info connection state now: {state or 'unknown'}")
-        if str(u.get('WantsOfflineMode')) != "1" and state != "Logged On":
-            lines.append("STEAMSTATE FAIL Steam is online-mode but not logged on (sign-in box? 'logged in on another computer'?)")
+        if state != "Logged On":
+            lines.append("STEAMSTATE FAIL Steam is not Online (last connection state is not Logged On: sign-in box? 'logged in on another computer'?)")
             ok = False
-        elif last_on:
-            lines.append(f"STEAMSTATE info online: logged on since it started: {last_on[:160]}")
         else:
-            lines.append("STEAMSTATE ok   connection_log: no logon since steam.exe started")
+            lines.append("STEAMSTATE ok   Steam is Online (Logged On)")
+            if last_on:
+                lines.append(f"STEAMSTATE info logged on since it started: {last_on[:160]}")
+        # A launch stuck in Steam ("Launching..." box, STOP shown, no game) blocks the next launch.
+        try:
+            con = open(os.path.join(STEAM, "logs", "console_log.txt"), encoding="utf-8", errors="replace").read().splitlines()
+            la = [ln for ln in con if "AppID 4084710" in ln and "LaunchApp" in ln]
+            if la and "waiting for user response" in la[-1]:
+                running = "RaymanLegendsRetold" in subprocess.run(["tasklist"], capture_output=True, text=True).stdout
+                import ctypes
+                titles = []
+                cb = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(
+                    lambda h, l: (titles.append(ctypes.create_unicode_buffer(64)) or ctypes.windll.user32.GetWindowTextW(h, titles[-1], 64) or True))
+                ctypes.windll.user32.EnumWindows(cb, 0)
+                launching = any(t.value == "Launching..." for t in titles)
+                if not running and launching:
+                    lines.append("STEAMSTATE FAIL Steam is stuck on an earlier launch: " + la[-1][:140])
+                    ok = False
+        except Exception as e:
+            lines.append(f"STEAMSTATE info cannot read console_log.txt: {e}")
     except Exception as e:
         lines.append(f"STEAMSTATE FAIL cannot read connection_log.txt: {e}")
         ok = False
