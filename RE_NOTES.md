@@ -704,3 +704,20 @@ Log `riga_20261210_130632_RaymanRetoldVR.log`, fpsVR `History_1796907793` (Pimax
 | 13:04:56 to 13:05:35 | Native (Even from 13:05:00) | 7.1 to 7.8 | 72 every second | 7.0 to 7.7 |
 
 So SteamVR reprojected through the first part, which fits "world not locked". The GPU drop came with the stereo toggles at 13:04:53 to 13:04:56, before Even was set (13:05:00), so Even is not the cause. Same level throughout (no state change after 13:03:41). The rise over a minute and the drop on a mode toggle point at something in the mod piling up GPU work; not verified. Next: reproduce on RigB (Native 60 s in a level, watch picture-ready, toggle, compare).
+
+## Rayman stutters against the world every 6th frame (RigB 2026-12-10 13:30 to 13:50, build 26 lab, buildid 26941194)
+
+Steve: subtle rubber banding even with his head still, while the game camera pans. New lab command `grabseq n y0 h name` copies a strip of the left eye on n consecutive frames (no stall), `tools\rayman_track.py` block-matches Rayman (found by his red body) and the ground beside him per frame, `tools\blend_fit.py` fits the delay model. Rayman running in the hub, 72 to 90 frames per run, eye 4208x3652, strip rows 2100 to 2460.
+
+Rayman's move through the world, px per frame, by position after the frame with 0 logic steps (ground moves 8 to 9 px every frame, even, sd under 1 px):
+
+| Blend (tickfix) | pos 0 | pos 1 | pos 2 | pos 3 | pos 4 | pos 5 |
+|---|---|---|---|---|---|---|
+| 0 game's own | 8.0 / 8.6 | 1.1 / 3.6 | 12.2 / 13.8 | 7.2 / 8.9 | 8.1 / 8.8 | 8.1 / 8.8 |
+| 1 Even | 6.5 | 3.1 | 16.3 | 8.0 | 7.3 | 7.4 |
+| 2 always 1 (pure steps) | 9.8 | 1.3 | 10.1 | 10.3 | 9.3 | 10.3 |
+| 5 Even on previous call's steps | 6.7 | -0.4 | 17.0 | 6.9 | 7.5 | 7.3 |
+
+So the camera and world are smooth, but **Rayman nearly stops for one frame and then jumps about 1.5 frames' worth, 12 times a second**, in every blend mode. That is the rubber banding. Alternating blend (tickfix 4) fits: what is drawn on a frame is the logic count and blend of the previous scheduler call (render one frame behind), except that a frame with 0 steps does not take its own blend: the frame after it shows the same Rayman as the one before. So with any blend value the frame after a no-step frame is frozen; the game's blend then adds the missing distance on the next frame. Even cannot fix it, which matches Steve's "no difference".
+
+Code (live, base 0x7FF7AC720000): after the scheduler call at 24DE103, `if (ret != 0 && steps > 0)` runs the step loop 24DE136..24DE621; after it, every frame, 24DE653..24DE674 calls 1A673F0(ctx, D8) when mode 2 and flag bit, which walks an object list and calls each object's virtual +0x40 with the blend (class check 0x2371cc09). Where the drawn state is handed to the renderer (inside the step loop, so skipped on no-step frames) not found yet. Not verified: which call that is. Next: find the per-step hand-off and make it run on no-step frames, or another way to give every frame a new Rayman.

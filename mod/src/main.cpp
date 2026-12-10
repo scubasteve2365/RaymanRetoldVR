@@ -254,6 +254,14 @@ static uint64_t __fastcall SchedHook(uint8_t* fw) {
     if (fix == 2) d8 = 1.f;
     else if (fix == 3) d8 = 0.f;                    // lab: always one tick behind
     else if (fix == 4) d8 = (alt ^= 1) ? 1.f : 0.f;  // lab: one tick back and forth every frame (shows what uses the blend)
+    else if (fix == 5) {
+      // Build 26: things are drawn from the logic state one scheduler call behind (Rayman stalls on the frame after a
+      // no-step frame), so the blend must follow the step count of that state, not this call's.
+      static int prev = 1; static double lag5 = 0;
+      lag5 += prev - dt / step; prev = steps;
+      if (lag5 < 0) lag5 = 0; if (lag5 > 1) lag5 = 1;
+      d8 = (float)(1.0 - lag5);
+    }
     else {
       lag += steps - dt / step;
       if (lag < 0) lag = 0; if (lag > 1) lag = 1;
