@@ -41,3 +41,7 @@ Rayman's move through the world in px per frame, by position after the frame wit
 4. **Why is the game about 9 % slower with one 1/72 step a frame?** Which code uses a fixed 1/60 instead of the step length?
 
 Deliver your findings as additions to HOOK_MAP.md (new rows) plus a short answer section in this file. I will verify live.
+
+## Added 2026-12-10 14:10 (RigB, still camera, no input, hub)
+
+I took 96 consecutive frames with the camera still and Rayman idling, and measured the per-block image change frame to frame. Idle animation (Rayman's pose, rows 1950 to 2200, cols 2700 to 3000) changes on every frame, including the frame after a 0-step frame. The change ratio there is 0.95 to 0.99 of normal frames. No block holds still. So **pose animation updates every rendered frame**. The hitch is in **where actors are placed (world position or translation) while they move**, not in the pose. Prioritise question 1 for actor position: movement, physics, root motion, and the transform hand-off.
