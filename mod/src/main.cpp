@@ -229,6 +229,7 @@ static std::atomic<int> g_panelMode{0};   // menu choice: 0 Auto, 1 World, 2 Scr
 static std::atomic<int> g_panelAuto{0};
 static std::atomic<int> g_camTrace{0}, g_camLock{0}, g_camLockGrab{1};
 static std::atomic<float> g_tickHz{0}, g_tickInterp{-1};
+static std::atomic<int> g_tickFix{0}, g_tickFixLog{0};
 // Lab `tickhz n [interp]` (build 22 probe): the framework's step scheduler is called from the framework update at a call
 // site (TICK_UPDATE_CALLS_SCHEDULER, HOOK_MAP); after it runs, the step count is set to 1 and the step length to 1/n, so
 // the game ticks once per headset frame. interp >= 0 also sets the blend factor (fw+0xD8). 0 = the game's own schedule.
@@ -240,6 +241,24 @@ static uint64_t __fastcall SchedHook(uint8_t* fw) {
   g_schedCalls++;
   float hz = g_tickHz.load();
   if (hz > 0 && fw) { *(int*)(fw + 0xC0) = 1; *(float*)(fw + 0xCC) = 1.f / hz; if (g_tickInterp.load() >= 0) *(float*)(fw + 0xD8) = g_tickInterp.load(); }
+  // Lab `tickfix n` (2026-12-09): the game's blend factor is D8 = clamp(D8 + dt/step + 0.05 - steps, 0, 1) (scheduler
+  // 0x24DE720, constant 0.05 at 53BD144). At 60 fps it sits at 1; at 72 the +0.05 makes it hit 1 every 6 frames, so the
+  // shown time moves 0.883 ticks on 5 frames and 0.583 on the no-step frame (a 12 Hz hitch). 1: our own unbiased factor
+  // (shown time moves dt/step every frame, kept within one tick of the newest), 2: D8 = 1 always (no blend, lab only).
+  int fix = g_tickFix.load();
+  if (fix && fw && hz <= 0) {
+    int steps = *(int*)(fw + 0xC0); float dt = *(float*)(fw + 0xC8), step = 1.f / 60.f;
+    static double lag = 0;  // newest tick minus shown time, in ticks; D8 = 1 - lag
+    float d8;
+    if (fix == 2) d8 = 1.f;
+    else {
+      lag += steps - dt / step;
+      if (lag < 0) lag = 0; if (lag > 1) lag = 1;
+      d8 = (float)(1.0 - lag);
+    }
+    *(float*)(fw + 0xD8) = d8; *(float*)(fw + 0xDC) = 1.f - d8;
+    if (g_tickFixLog > 0) { g_tickFixLog--; Log("TICKFIX steps %d dt %.5f D8 %.4f", steps, dt, d8); }
+  }
   return r;
 }
 static std::atomic<float> g_sharpen{-1.f};
@@ -1388,6 +1407,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "pair") { int a1 = 1, b1 = 0; sscanf(line.c_str(), "%*s %d %d", &a1, &b1); g_pairMode = a1; g_pairLag = b1; Log("CMD pose pairing %d, lag %d", a1, b1); }
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
+  else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 no blend)", a); }
   else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
   else if (c == "predict") { XrSetPredictAdd(atoi(arg)); }
