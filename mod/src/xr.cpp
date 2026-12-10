@@ -219,6 +219,7 @@ void XrPaceWait() {
   QueryPerformanceCounter(&t1); g_paceTicks += t1.QuadPart - t0.QuadPart;
 }
 static void EndPendingLocked();
+static void TrackWait(int64_t qpc); static void TrackSubmit(XrTime t); static void TrackStatsLog();  // build 25, defined near XrLocateEyes
 static DWORD WINAPI Worker(void*) {
   for (;;) {
     PollEvents();
@@ -228,6 +229,7 @@ static DWORD WINAPI Worker(void*) {
     if (XR_FAILED(p_xrWaitFrame(g_sess, &wi, &fs))) { Sleep(5); continue; }
     g_periodNs = fs.predictedDisplayPeriod;
     g_waitTime = fs.predictedDisplayTime; ++g_waitSeq; SetEvent(g_waitEvent);
+    { LARGE_INTEGER wq; QueryPerformanceCounter(&wq); TrackWait(wq.QuadPart); }
     if (fs.predictedDisplayPeriod > 0) { int64_t mp = g_minPeriodNs.load(); if (!mp || fs.predictedDisplayPeriod < mp) { g_minPeriodNs = fs.predictedDisplayPeriod; Log("XR headset rate %.2f Hz (frame period %.3f ms)", 1e9 / (double)fs.predictedDisplayPeriod, fs.predictedDisplayPeriod / 1e6); } }
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
     XrResult r = p_xrBeginFrame(g_sess, &bi);
@@ -566,6 +568,7 @@ void XrSubmit(void* leftEye, void* rightEye) {
   std::unique_lock<std::mutex> l(g_frameLock);
   if (!g_frameOpen) return;
   XrTime t = g_frameTime;
+  TrackSubmit(t);
   if (g_recenter) PlaceScreen(t);
   // Wait for this slot's last copies before reusing its allocator.
   int s = g_slot; g_slot = (g_slot + 1) % 3;
@@ -678,6 +681,54 @@ void XrStats() {
   Log("XRSTAT running %d display %.2f Hz (now %.2f) | frames begun %llu submitted %llu ended empty %llu (since last) | pace %d waited %.1f ms | begin to picture ready avg %.2f ms", (int)g_running.load(), XrDisplayHz(), XrFramePeriodHz(),
       b - lb, s - ls, n - ln, g_pace.load(), XrPaceMs(), ReadyMs());
   lb = b; ls = s; ln = n;
+  TrackStatsLog();
+}
+
+// ---- Build 25 tracking log (Steve 2026-12-10: "the world doesn't feel locked"): for every submitted frame, how far the
+// display time its head pose was predicted for is from the display time it is submitted for (in frame periods), how
+// old the pose is at submit, whether the pose number moved by exactly one, and how evenly frames are submitted.
+static std::atomic<int64_t> g_locTarget{0}, g_locQpc{0};
+void XrLastLocate(int64_t* target, int64_t* qpc) { *target = g_locTarget.load(); *qpc = g_locQpc.load(); }
+static int64_t g_sentTarget, g_sentQpc; static uint32_t g_sentSeq; static int g_sentEye; static bool g_sentValid;
+void XrNoteSentPose(int64_t target, int64_t qpc, uint32_t headSeq, int eye) { g_sentTarget = target; g_sentQpc = qpc; g_sentSeq = headSeq; g_sentEye = eye; g_sentValid = true; }
+static std::atomic<int> g_trackLog{0};
+void XrTrackLog(int n) { g_trackLog = n; Log("CMD per-frame tracking log for %d submits", n); }
+struct TrackStats { int n = 0, off[5] = {}, seqStep[4] = {}; double ageSum = 0, ageMax = 0, ivSum = 0, ivSq = 0, ivMax = 0, ivMin = 1e9, waitIvSq = 0, waitIvSum = 0; int waitN = 0; };
+static TrackStats g_ts; static std::mutex g_tsLock;
+static void TrackSubmit(XrTime t) {
+  static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+  static int64_t lastQ; static uint32_t lastSeq; static XrTime lastT;
+  LARGE_INTEGER q; QueryPerformanceCounter(&q);
+  const int64_t per = g_periodNs.load();
+  if (!g_sentValid || per <= 0) return;
+  double offP = (double)(g_sentTarget - t) / (double)per;      // + : pose predicted for a later display than submitted
+  double age = (q.QuadPart - g_sentQpc) * 1000.0 / f.QuadPart;  // ms from pose read to submit
+  double iv = lastQ ? (q.QuadPart - lastQ) * 1000.0 / f.QuadPart : 0;
+  int step = (int)(g_sentSeq - lastSeq);
+  {
+    std::lock_guard<std::mutex> l(g_tsLock);
+    int o = (int)lround(offP); o = o < -2 ? -2 : o > 2 ? 2 : o; g_ts.off[o + 2]++;
+    g_ts.seqStep[step < 0 ? 3 : step > 2 ? 3 : step]++;
+    g_ts.ageSum += age; if (age > g_ts.ageMax) g_ts.ageMax = age;
+    if (lastQ) { g_ts.ivSum += iv; g_ts.ivSq += iv * iv; if (iv > g_ts.ivMax) g_ts.ivMax = iv; if (iv < g_ts.ivMin) g_ts.ivMin = iv; }
+    g_ts.n++;
+  }
+  if (g_trackLog > 0) { g_trackLog--; Log("TRACKF pose for %+.2f periods vs submitted display | pose age %.2f ms | pose number %u (+%d) eye %d | since last submit %.2f ms | display step %.2f periods",
+                                          offP, age, g_sentSeq, step, g_sentEye, iv, lastT ? (double)(t - lastT) / (double)per : 0.0); }
+  lastQ = q.QuadPart; lastSeq = g_sentSeq; lastT = t; g_sentValid = false;
+}
+static void TrackWait(int64_t qpc) {
+  static LARGE_INTEGER f; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+  static int64_t last; if (last) { double iv = (qpc - last) * 1000.0 / f.QuadPart; std::lock_guard<std::mutex> l(g_tsLock); g_ts.waitIvSum += iv; g_ts.waitIvSq += iv * iv; g_ts.waitN++; }
+  last = qpc;
+}
+static void TrackStatsLog() {
+  TrackStats s; { std::lock_guard<std::mutex> l(g_tsLock); s = g_ts; g_ts = TrackStats(); }
+  if (!s.n) return;
+  int m = s.n > 1 ? s.n - 1 : 1; double ivAvg = s.ivSum / m, ivSd = sqrt((std::max)(0.0, s.ivSq / m - ivAvg * ivAvg));
+  double wAvg = s.waitN ? s.waitIvSum / s.waitN : 0, wSd = s.waitN ? sqrt((std::max)(0.0, s.waitIvSq / s.waitN - wAvg * wAvg)) : 0;
+  Log("TRACK submits %d | pose predicted for display (periods from submitted) -2:%d -1:%d 0:%d +1:%d +2:%d | pose number step 0:%d 1:%d 2:%d other:%d | pose age avg %.2f max %.2f ms | submit spacing avg %.2f sd %.2f min %.2f max %.2f ms | xrWaitFrame spacing avg %.2f sd %.2f ms",
+      s.n, s.off[0], s.off[1], s.off[2], s.off[3], s.off[4], s.seqStep[0], s.seqStep[1], s.seqStep[2], s.seqStep[3], s.ageSum / s.n, s.ageMax, ivAvg, ivSd, s.ivMin < 1e8 ? s.ivMin : 0, s.ivMax, wAvg, wSd);
 }
 
 bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
@@ -696,6 +747,7 @@ bool XrLocateEyes(float pose[2][7], float tans[2][4]) {
   XrView v[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
   uint32_t n = 0;
   if (XR_FAILED(p_xrLocateViews(g_sess, &li, &vs, 2, &n, v)) || n < 2) return false;
+  { LARGE_INTEGER q; QueryPerformanceCounter(&q); g_locTarget = li.displayTime; g_locQpc = q.QuadPart; }
   if (!(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) return false;
   for (int e = 0; e < 2; e++) {
     const XrPosef& p = v[e].pose;

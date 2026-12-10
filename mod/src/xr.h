@@ -38,6 +38,12 @@ double XrPaceMs();
 // Game thread: newest eye poses in the LOCAL space and the eye tangents (left, right, up, down; positive numbers).
 // pose: qx qy qz qw px py pz. False until the runtime gives a frame.
 bool XrLocateEyes(float pose[2][7], float tans[2][4]);
+// Build 25 tracking log: the display time the last XrLocateEyes predicted for, and the QPC time it ran.
+void XrLastLocate(int64_t* target, int64_t* qpc);
+// Called just before XrSubmit with the pose pair being sent: the display time its pose was predicted for, when it was
+// read (QPC), the head pose number it came from, and the engine eye drawn (0 both).
+void XrNoteSentPose(int64_t target, int64_t qpc, uint32_t headSeq, int eye);
+void XrTrackLog(int n);
 // Projection layer with the poses the eyes were drawn with (camera from the headset), or the stereo screen quads.
 void XrSetProjection(bool on);
 

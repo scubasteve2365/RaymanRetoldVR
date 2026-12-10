@@ -48,7 +48,7 @@ static const char* kVersionNames[] = {
 
 void SlInstall(); void SlEyeResetFix(int on); void SlViewportOverride(uint32_t vp); int SlSetOptionsFor(uint32_t vp, const void* options, void* fn); void SlDetail(int n); void SlStats(unsigned frames);  // sl.cpp: Streamline probe
 static void DlssStat();
-static const char* kBuild = "build 24 (2026-12-10, mono up/down view fix)";
+static const char* kBuild = "build 25 (2026-12-10, head tracking log)";
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size);
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
 void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(const std::string& c, const std::string& line);
@@ -272,7 +272,7 @@ static std::atomic<int> g_orderLog{0};
 // frame are kept in a ring by camera sequence; when the right eye's copy is recorded, the sequence it was drawn with
 // (newest minus g_pairLag) is noted, and the submit at that frame's Present sends that pair. Without it, a game that
 // runs ahead of its Present (GPU bound, below the headset rate) sent the next frame's pose with a picture (2026-12-05).
-struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; int eye; float cam[2][16]; float opose[7]; };  // cam: both eyes' camera-to-world this tick; opose: the other eye's pose (Rebuilt Stereo)  // eye: 0 both drawn, 1 / 2 only that engine eye (alternate eye)
+struct DrawnPair { float pose[2][7]; float tan[2][4]; int testSign; int eye; float cam[2][16]; float opose[7]; int64_t target, qpc; uint32_t headSeq; };  // cam: both eyes' camera-to-world this tick; opose: the other eye's pose (Rebuilt Stereo)  // eye: 0 both drawn, 1 / 2 only that engine eye (alternate eye)
 static DrawnPair g_pairRing[16], g_pairPending;
 static std::atomic<uint32_t> g_camSeq{0}, g_copySeq{0};
 static std::atomic<int> g_pairMode{1}, g_pairLag{0};
@@ -688,6 +688,7 @@ static float g_headPose[2][7], g_headTan[2][4];
 static bool g_headValid;
 static std::mutex g_headLock;
 static uint32_t g_headSeq;
+static int64_t g_headTarget, g_headQpc;  // build 25: display time the head pose was predicted for, and when it was read
 static thread_local uint32_t g_headSeqSeen;
 static float g_origin[3], g_originYaw;
 
@@ -794,7 +795,7 @@ static void LogGameSettingsIfChanged() {
 static void HeadForFrame() {
   float np[2][7], nt[2][4];
   bool ok = XrLocateEyes(np, nt);
-  if (ok) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(g_headPose, np, sizeof np); memcpy(g_headTan, nt, sizeof nt); ++g_headSeq; }
+  if (ok) { int64_t tg, tq; XrLastLocate(&tg, &tq); std::lock_guard<std::mutex> hl(g_headLock); memcpy(g_headPose, np, sizeof np); memcpy(g_headTan, nt, sizeof nt); ++g_headSeq; g_headTarget = tg; g_headQpc = tq; }
   g_headValid = ok;
   if (!g_headValid) return;
   if (g_fakeTan[0] > 0) for (int e = 0; e < 2; e++) {  // the right eye gets the left eye's view mirrored, as in real headsets
@@ -848,8 +849,8 @@ static void OverrideEye(int eye, uint8_t* rec) {
   if (v < 0 || v > 1 || !g_headValid) return;
   // One head pose per camera pair, copied under the lock: the frame hook writes the pose on the game thread while the
   // cameras run on the render thread, so reading the globals directly could tear a pose or mix two frames' poses.
-  static thread_local float hp[2][7], ht[2][4];
-  if (v == 0 || !g_headSeqSeen || srcEye == 0) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(hp, g_headPose, sizeof hp); memcpy(ht, g_headTan, sizeof ht); g_headSeqSeen = g_headSeq; }
+  static thread_local float hp[2][7], ht[2][4]; static thread_local int64_t hTarget, hQpc; static thread_local uint32_t hSeq;
+  if (v == 0 || !g_headSeqSeen || srcEye == 0) { std::lock_guard<std::mutex> hl(g_headLock); memcpy(hp, g_headPose, sizeof hp); memcpy(ht, g_headTan, sizeof ht); g_headSeqSeen = g_headSeq; hTarget = g_headTarget; hQpc = g_headQpc; hSeq = g_headSeq; }
   if (v == 1) { g_ovCalls++; g_ovFrame = g_gameFrameNo.load(); g_ovTid = GetCurrentThreadId(); }
   if (g_orderLog > 0) Log("ORDER camera eye %d, game frame %u, thread %u", v, g_gameFrameNo.load(), GetCurrentThreadId());
   const float* m = (const float*)rec;
@@ -1008,6 +1009,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   std::lock_guard<std::mutex> pl(g_pairLock);
   memcpy(g_pairPending.pose[v], drawn, sizeof drawn); memcpy(g_pairPending.tan[v], t, sizeof t);
   memcpy(g_pairPending.cam, cams, sizeof cams); memcpy(g_pairPending.opose, opose, sizeof opose);
+  g_pairPending.target = hTarget; g_pairPending.qpc = hQpc; g_pairPending.headSeq = hSeq;
   if (srcEye == 0) { g_pairPending.eye = eye; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }  // one eye a tick
   else if (v == 1) { g_pairPending.eye = 0; g_pairPending.testSign = g_drawnSign; uint32_t q = g_camSeq.load() + 1; g_pairRing[q & 15] = g_pairPending; g_camSeq = q; }
 }
@@ -1323,6 +1325,7 @@ static void SubmitEyes(void* l, void* r) {
       else if (AltMode() == 2 && RbRebuiltOk()) { memcpy(heldPose[e], d.opose, sizeof heldPose[e]); memcpy(heldTan[e], d.tan[de - 1], sizeof heldTan[e]); }  // rebuilt for this tick's pose (symmetric views: same tangents)
       XrSetDrawnView(e, heldPose[e], heldTan[e]);
     }
+    XrNoteSentPose(d.target, d.qpc, d.headSeq, de);
     if (g_poseTestLog > 0) Log("POSETEST pair %u (newest %u) sent with sign %d", g_copySeq.load(), g_camSeq.load(), d.testSign);
   }
   if (g_poseTestLog > 0) { g_poseTestLog--; Log("POSETEST submit with drawn sign %d, game frame %u | right-eye camera calls since last submit %d, last at game frame %u, thread %u, submit thread %u", (int)g_drawnSign, g_gameFrameNo.load(), g_ovCalls.exchange(0), g_ovFrame.load(), g_ovTid.load(), GetCurrentThreadId()); }
@@ -1425,6 +1428,7 @@ static void HandleCommand(const std::string& line) {
   else if (c == "hud3d") { g_hud3d = atoi(arg); Log("CMD HUD in the 3D world %s", g_hud3d ? "shown" : "hidden"); }
   else if (c == "camtrace") { g_camTrace = atoi(arg); }
   else if (c == "monovfix") { int n = 1; float a = 0; sscanf(arg, "%d %f", &n, &a); g_monoVFix = n; g_monoAspect = a; Log("CMD mono up/down view fix %d aspect %.4f (0 = eye picture shape)", n, a); }
+  else if (c == "tracklog") { XrTrackLog(atoi(arg) > 0 ? atoi(arg) : 144); }
   else if (c == "tickfix") { int a = 0; sscanf(arg, "%d", &a); g_tickFix = a; g_tickFixLog = 14; Log("CMD tickfix %d (0 game, 1 unbiased blend, 2 blend 1, 3 blend 0, 4 alternate)", a); }
   else if (c == "tickhz") { float a = 0, b = -1; sscanf(arg, "%f %f", &a, &b); g_tickHz = a; g_tickInterp = b; Log("CMD logic tick %s %.1f Hz, interp %.2f (scheduler calls so far %llu, hooked %d)", a > 0 ? "one step a frame at" : "game's own", a, b, (unsigned long long)g_schedCalls.load(), g_origSched != nullptr); }
   else if (c == "camlock") { g_camLock = atoi(arg); g_camLockGrab = 1; Log("CMD game camera rotation %s", g_camLock ? "locked" : "follows the game"); }
