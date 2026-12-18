@@ -1,0 +1,18 @@
+Rayman Legends Retold VR includes these parts. Their licences are in the licences folder.
+
+OpenXR loader 1.1.65 (Khronos Group), unmodified
+  https://github.com/KhronosGroup/OpenXR-SDK-Source
+  Apache-2.0.
+
+MinHook (Tsuda Kageyu), compiled into version.dll
+  https://github.com/TsudaKageyu/minhook
+  BSD 2-Clause. Includes Hacker Disassembler Engine 64 (Vyacheslav Patkov), BSD 2-Clause.
+
+Ideas and code from other mods:
+- The frame rate unlock and the high frame rate fix for far moves follow the Nexus mod "Uncap FPS + High-FPS
+  Physics/Anim Fix" by the RLR Mod Loader authors (MIT). Credited in the source where used.
+- Rebuilt Stereo is ported from Wo Long VR and Rift Apart VR (same author, MIT).
+
+DLSS runs through the game's own NVIDIA Streamline and DLSS files. This mod ships none of them.
+
+Rayman Legends Retold belongs to Ubisoft. This mod contains no game files.
