@@ -27,7 +27,7 @@ struct Settings {
   float sharpen = 0.4f;      // the game's own sharpening (0.4 is its default)
   int postScale = 0;         // DLSS output size, % of the eye (the game's Post Effects Render Resolution Scale); 0 = the game's (87.5)
   int dlssModel = 0;         // 0 the game's DLSS model (preset J), 1 the older model (preset F, faster)
-  int shadows = -1, fog = -1, refl = -1, water = -1;  // the game's own settings, -1 = leave the game's value, else its list index
+  int shadows = -1, fog = -1, refl = -1, water = 0;  // build 86: water Lowest by default (Steve). the game's own settings, -1 = leave the game's value, else its list index
   int stereo = 0;            // 0 Native (the engine draws both eyes every tick), 1 Rebuilt Stereo (one eye a tick, the other rebuilt; comparison option, Steve 2026-12-08), 2 Own Stereo (the engine draws plain mono twice per tick, the mod makes the pair; Steve 2026-12-10)
   int rtLight = 1;           // build 70: always on in VR, as Steve has played for many runs (row removed, Steve 2026-12-16: off breaks lighting too much). -1 the game's, 0 off
   float worldSize = 10.0f;   // build 70 default 10 (Steve 2026-12-16); was 25.   // full 3D view: percent of the game world's own size (game units per metre = 100 / this)
@@ -64,7 +64,7 @@ static void SettingsLoad() {
   g_set.rtLight = d.rtLight;  // build 70: no row, always the default (old ini values ignored); lab rtlight still switches it
   g_set.stereo = std::max(0, std::min(1, (int)IniF("Stereo", (float)d.stereo)));  // build 62 (Steve): Own Stereo (2) is off the menu; an old ini with 2 comes up as Rebuilt
   g_set.postScale = (int)IniF("DlssOutputSize", (float)d.postScale); g_set.dlssModel = IniF("DlssModel", (float)d.dlssModel) != 0 ? 1 : 0;
-  g_set.shadows = -1; g_set.fog = -1; g_set.refl = -1; g_set.water = -1;  // build 70: no rows, the game's own settings (old ini values ignored) g_set.tickBlend = d.tickBlend; g_set.rbMotion = d.rbMotion; g_set.rbFilter = d.rbFilter;  // build 68: no menu rows any more, so old ini values (Steve's Soft filter) are ignored; lab commands still switch them
+  g_set.shadows = -1; g_set.fog = -1; g_set.refl = -1; { int w = (int)IniF("Water101", (float)d.water); g_set.water = (w == 0 || w == 2 || w == 3) ? w : -1; }  // build 84 (Steve 2026-12-18): Water row back, the game menu has no water setting. build 70: no rows, the game's own settings (old ini values ignored) g_set.tickBlend = d.tickBlend; g_set.rbMotion = d.rbMotion; g_set.rbFilter = d.rbFilter;  // build 68: no menu rows any more, so old ini values (Steve's Soft filter) are ignored; lab commands still switch them
   g_set.resPct = std::max(50, std::min(200, (int)lroundf(IniF("Resolution12", (float)d.resPct))));
   g_set.menuDist = IniF("MenuDistance", d.menuDist);
   g_set.menuWidth = IniF("MenuWidth", d.menuWidth);
@@ -77,7 +77,7 @@ static void SettingsLoad() {
 }
 static void SettingsSave() {
   IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight); IniW("Stereo", (float)g_set.stereo);
-  IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water", (float)g_set.water); IniW("MotionTiming30", (float)g_set.tickBlend); IniW("RebuiltMotion", (float)g_set.rbMotion); IniW("RebuiltFilter", (float)g_set.rbFilter);  // build 30: new key, so Smooth is back on for everyone (Steve had Game's left from the build 27 A/B)
+  IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water101", (float)g_set.water); IniW("MotionTiming30", (float)g_set.tickBlend); IniW("RebuiltMotion", (float)g_set.rbMotion); IniW("RebuiltFilter", (float)g_set.rbFilter);  // build 30: new key, so Smooth is back on for everyone (Steve had Game's left from the build 27 A/B)
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
   IniW("PopOut", g_set.popOut); IniW("ScreenBackground", (float)g_set.voidGreen);
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize); IniW("PromptsWhole", (float)g_set.promptsWhole);
@@ -286,7 +286,7 @@ static std::vector<Tab> g_tabs = {
     {"Screen view", {{"View mode", kValue, rScreenMode}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"Screen depth", kValue, rDepth}, {"Pop-out", kValue, rPopOut}, {"Background", kValue, rVoid}}},
     // Build 70 (Steve 2026-12-16): Ray traced lighting, Shadows, Fog, Reflection probes and Water rows removed (turning them
     // off breaks things). Ray traced lighting stays on in VR as before; the other four stay the game's own. Lab rtlight / set still work.
-    {"Performance", {{"Stereo", kValue, rStereo}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}}},
+    {"Performance", {{"Stereo", kValue, rStereo}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Water", kValue, rWater}}},
     {"Mod Menu", {{"Menu distance", kValue, rMenuDist}, {"Menu size", kValue, rMenuWidth}, {"Menu height", kValue, rMenuDrop}}},
     // Build 68 (Steve 2026-12-16): Test tab removed. DLSS output size and DLSS model moved to Performance; Capture motion
     // frames, Rebuilt motion (Full), Rebuilt filter (Sharp) and Motion timing (Smooth) stay at their defaults, lab commands only.
@@ -359,7 +359,7 @@ static std::string RowHelp(int id) {
     case rRbFilter: return "Rebuilt Stereo only. How the in-between picture of each eye is redrawn. Soft blurs it when you move your head, so each eye flickers sharp, soft, sharp. Sharp (new) keeps it close to the drawn picture.";
     case rRbMotion: return "Rebuilt Stereo only. What DLSS is told about movement. Full (default) gives the camera and the movement of things. Camera only leaves out the movement of things, so fast moving things may smear a little.";
     case rTickBlend: return "The game moves things in 60 steps a second. At 72 Hz one frame in six has no step, and the game then leaves every moving thing where it was, so they hitch 12 times a second. Smooth moves them on every frame. Game's is the original.";
-    case rWater: return "The game's water quality. Lowest saves about 0.4 ms a frame on a test PC. Game's leaves the game's own setting.";
+    case rWater: return "The game's water quality (not in the game's own menu). Lowest: flat water that looks the same in both eyes, about 0.4 ms faster a frame. Low and Medium: ripples, but the sparkle on them differs between the eyes. Game's leaves the game's own setting.";
     case rStereo: return "Native: the game's own stereo draws both eyes every frame. Rebuilt Stereo: the game draws one eye a frame, left then right, and the other eye is rebuilt from depth for the same moment (much faster; edges of moving things can show small errors). Changes at once.";
     case rRtLight: return "The game's ray traced lighting. On: richer shading and water reflections. Off: flatter, brighter picture, about 2 ms faster per frame. Changes at once.";
     case rSharpen: return "The game's own sharpening. 0.4 is the game's default; higher looks crisper, too high adds bright edges.";
@@ -372,7 +372,7 @@ static std::string RowHelp(int id) {
     }
     case rMotionCap: return "Two seconds after you press A, saves the middle of both eyes on 16 frames in a row, as your headset gets them. Move your head or Rayman while it runs, so I can see noise that only shows in motion. Pictures go to vrlab_snaps.";
     case rSnapshot: return "Saves what each eye sees two seconds after you press A (the menu closes first), so you can show me a problem. The pictures go to the vrlab_snaps folder in the game folder.";
-    case rReset: return "Puts every setting in this menu back to its default: view mode 3D world, HUD on its panel in 3D at 100%, world prompts whole, world size 10%, screen 2.30 m wide at 2.50 m, screen depth 100%, pop-out 100%, background black, resolution 100%, menu 1.10 m wide at 1.20 m.";
+    case rReset: return "Puts every setting in this menu back to its default: view mode 3D world, HUD on its panel in 3D at 100%, world prompts whole, world size 10%, screen 2.30 m wide at 2.50 m, screen depth 100%, pop-out 100%, background black, resolution 100%, water Lowest, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the screen is from you. The screen is fixed in the room. In 3D world mode the game's menus, pause screen and videos show there too.";
     case rStageWidth: return "How wide the screen is. At the default you can see all four edges; bigger fills more of your view.";

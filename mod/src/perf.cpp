@@ -35,7 +35,12 @@ extern size_t g_imageSize;
 extern std::string g_gameDir;
 
 int GameVer();
-static bool PerfVerOk() { return GameVer() == 1; }  // buildid 26941194 only (unknown version: off)
+static bool PerfVerOk() { return GameVer() == 1; }  // lab probes: buildid 26941194 only (unknown version: off)
+// Settings the game's own way (Performance tab rows, lab set/setlist): 26941194 and 27387622 (RE_NOTES "Port to 27387622").
+static bool PerfSetOk() { return GameVer() == 1 || GameVer() == 2; }
+static uint32_t SetMgrRva() { return GameVer() == 2 ? 0x8CE3E80 : 0x8CD6300; }
+static uint32_t SetVt(int k) { static const uint32_t v1[3] = {0x649BFE8, 0x649C048, 0x649C0A8}, v2[3] = {0x64A8DC8, 0x64A8E28, 0x64A8E88}; return GameVer() == 2 ? v2[k] : v1[k]; }
+static uint32_t SetEnumFn() { return GameVer() == 2 ? 0x3E45C00 : 0x3E3C370; }
 static bool InImage(const void* p) { return (const uint8_t*)p >= g_base && (const uint8_t*)p < g_base + g_imageSize; }
 
 // ---------------- 1. forced command line options ----------------
@@ -309,11 +314,11 @@ struct SetReq { std::string key; double value; };
 static std::mutex g_setLock;
 static std::vector<SetReq> g_setQueue;
 static std::atomic<int> g_setListWant{0};
-static const uint32_t kVtBool = 0x649BFE8, kVtFloat = 0x649C048, kVtEnum = 0x649C0A8;
+
 
 static const char* Sso(const uint8_t* s) { return s[0xF] ? *(const char**)s : (const char*)s; }
 template <typename F> static void ForEachSetting(F fn) {
-  uint8_t* mgr = *(uint8_t**)(g_base + 0x8CD6300);
+  uint8_t* mgr = *(uint8_t**)(g_base + SetMgrRva());
   if (!mgr) { Log("SET settings registry not there yet"); return; }
   for (int mi = 0; mi < 2; mi++) {
     uint8_t* map = mgr + 0x80 + mi * 24;
@@ -326,7 +331,7 @@ template <typename F> static void ForEachSetting(F fn) {
     }
   }
 }
-static int SetKind(uint8_t* w) { uint32_t vt = (uint32_t)(*(uint8_t**)w - g_base); return vt == kVtBool ? 0 : vt == kVtFloat ? 1 : vt == kVtEnum ? 2 : -1; }
+static int SetKind(uint8_t* w) { uint32_t vt = (uint32_t)(*(uint8_t**)w - g_base); return vt == SetVt(0) ? 0 : vt == SetVt(1) ? 1 : vt == SetVt(2) ? 2 : -1; }
 static void SetDescribe(int mi, const char* key, uint8_t* w, FILE* out) {
   uint8_t* inner = *(uint8_t**)(w + 0x28); int k = SetKind(w); char line[1024]; int n = 0;
   if (!inner || k < 0) n = snprintf(line, sizeof line, "SETTING map %d | %s | kind ? (vtable exe+%llX)", mi, key, (unsigned long long)(*(uint8_t**)w - g_base));
@@ -367,8 +372,8 @@ static void SetApply(const SetReq& r) {
     Log("SET '%s' float %g -> %g (reads back %g)", r.key.c_str(), before, v, *(float*)(inner + 0xA8));
   } else {
     static const uint8_t kHead[] = {0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00, 0x00, 0x89, 0xD6};
-    uint8_t* fn = g_base + 0x3E3C370;
-    if (memcmp(fn, kHead, sizeof kHead) != 0) { Log("SET '%s': enum setter exe+3E3C370 bytes differ, not changed", r.key.c_str()); return; }
+    uint8_t* fn = g_base + SetEnumFn();
+    if (memcmp(fn, kHead, sizeof kHead) != 0) { Log("SET '%s': enum setter exe+%X bytes differ, not changed", r.key.c_str(), SetEnumFn()); return; }
     int before = *(int*)(inner + 0x168);
     ((void(__fastcall*)(void*, int))fn)(w, (int)r.value); ((Changed)wvt[0x38 / 8])(w);
     Log("SET '%s' enum %d -> %d (reads back %d)", r.key.c_str(), before, (int)r.value, *(int*)(inner + 0x168));
@@ -401,9 +406,9 @@ void PerfFrame() {
 
 // Lab commands. Returns true when the command was one of ours.
 bool PerfCommand(const std::string& c, const std::string& line) {
-  if (c == "setlist") { if (!PerfVerOk()) { Log("CMD setlist: this exe version is not supported"); return true; } g_setListWant = 1; return true; }
+  if (c == "setlist") { if (!PerfSetOk()) { Log("CMD setlist: this exe version is not supported"); return true; } g_setListWant = 1; return true; }
   if (c == "set") {   // set <value> <key, may hold spaces>
-    if (!PerfVerOk()) { Log("CMD set: this exe version is not supported"); return true; }
+    if (!PerfSetOk()) { Log("CMD set: this exe version is not supported"); return true; }
     double v = 0; int pos = 0;
     if (sscanf(line.c_str(), "%*s %lf %n", &v, &pos) < 1 || pos <= 0 || (size_t)pos >= line.size()) { Log("CMD set: use set <value> <key>"); return true; }
     std::string key = line.substr(pos); while (!key.empty() && (key.back() == '\r' || key.back() == '\n' || key.back() == ' ')) key.pop_back();
@@ -461,7 +466,7 @@ static bool SetRead(const char* key, double* out) {
 void PerfRowWant(int i, double v) { if (i < 0 || i > 4) return; std::lock_guard<std::mutex> g(g_prowLock); g_prow[i].want = v; }
 void PerfPresetWant(int p) { if (g_presetWant.exchange(p) != p) g_presetNudge = 1; }
 static void PerfRowsFrame() {
-  if (!PerfVerOk() || !*(uint8_t**)(g_base + 0x8CD6300)) return;
+  extern int g_v2off; if ((g_v2off & 16) || !PerfSetOk() || !*(uint8_t**)(g_base + SetMgrRva())) return;
   if (!g_prowLoaded.exchange(1)) {
     for (auto& r : g_prow) { char b[64]; GetPrivateProfileStringA("GameOriginal", r.ini, "", b, sizeof b, PerfIni().c_str()); if (b[0]) r.orig = atof(b); }
   }

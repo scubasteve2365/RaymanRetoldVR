@@ -57,7 +57,7 @@ static void DlssStat();
 #include "rrvr_version.h"
 static const char* kBuild = RRVR_VERSION;  // player build: no lab commands, no lab probes
 #else
-static const char* kBuild = "build 78 lab (Rebuilt moving-thing threshold 0.01; Screen view HUD fix from 77) 2026-12-17";
+static const char* kBuild = "build 86 lab (27387622: main menu 3D again, Water default Lowest, smoothing back) 2026-12-18";
 #endif
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltTwinFrame(int eye); void AltTwinStats(char* out, size_t n); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size); void AltSuspend(bool on); int AltChosen(); extern std::atomic<int> g_altSuspendOn;
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
@@ -67,84 +67,125 @@ void PerfEarly(); void PerfMarkersInit(); void PerfFrame(); bool PerfCommand(con
 // the same place in the running version: buildid 26941194 (image 0x1B9A2000, patched 2026-12-07) from re\port_pair.py,
 // re\port_settings.py and static checks (RE_NOTES "Port to 26941194"). Unknown version: RV() returns 0 and the
 // features that write game memory or hook by fixed address stay off.
-static int g_ver = -1;  // 0 = 26720422, 1 = 26941194, -1 = unknown
+int g_v2off = 0;  // lab bisect switch (vrlab_v2off.txt): 1 DLSS per eye, 2 UI hooks, 4 motion timing hooks, 8 sharpen/RT writes, 16 Performance rows
+static int g_ver = -1;  // 0 = 26720422, 1 = 26941194, 2 = 27387622 (patched 2026-12-18), -1 = unknown
 extern std::string g_gameDir; extern size_t g_imageSize; void Log(const char* fmt, ...);
-struct RvPair { uint32_t a, b; };
+struct RvPair { uint32_t a, b, c; };  // a 26720422, b 26941194, c 27387622 (0 = not ported: reads off, never written)
 static const RvPair kRv[] = {
-  {0x3933BB0, 0x394E7C0},
-  {0x6062D40, 0x60843C0},
-  {0x3933150, 0x394DD60},
-  {0x3BCCD30, 0x3BE7C20},
-  {0x4072770, 0x408BE40},
-  {0x40C1C90, 0x40DB370},
-  {0x40C1D86, 0x40DB466},
-  {0x3C21340, 0x3C3C2B0},
-  {0x3BC399A, 0x3BDE88A},
-  {0x3FB9216, 0x3FD28E6},
-  {0xC76764, 0xC79354},
-  {0x4130A36, 0x4149FC6},
-  {0x4130990, 0x4149F20},
-  {0x6651B68, 0x6673208},
-  {0x8460ED0, 0x8487AD0},  // Raytracing Enabled (byte), RE_NOTES "Lighting settings cost"
-  {0x87E70C0, 0x880EEC0},
-  {0x8A385B0, 0x8A60410},
-  {0x87CA6BC, 0x87F24FC},
-  {0x87CA6F0, 0x87F2530},
-  {0x87CA6E8, 0x87F2528},
-  {0x86E09E8, 0x8707668},
-  {0x8D65780, 0x8D8D5C0},
-  {0x8AA26A8, 0x8ACA508},
-  {0x8AA2738, 0x8ACA598},
-  {0x8CAA180, 0x8CD1FC0},
-  {0x8469A04, 0x8490624},
-  {0x8469A08, 0x8490628},
-  {0x8CAE4B8, 0x8CD62F8},
-  {0x8A81B81, 0x8AA99E1},
-  {0x8452850, 0x8479450},
-  {0x848AFF9, 0x84B1C19},
-  {0x8CA6899, 0x8CCE6F9},
-  {0x8CA69C0, 0x8CCE820},
-  {0x8455FC8, 0x847CBC8},
-  {0x8455F90, 0x847CB90},
-  {0x8CA6B80, 0x8CCE9E0},
-  {0x836223C, 0x8388E3C},
-  {0x8CA6750, 0x8CCE5B0},
-  {0x845C63E, 0x848323E},
-  {0x8D1CED8, 0x8D44D18},
-  {0x8D1CEF8, 0x8D44D38},
-  {0x8D1CCB0, 0x8D44AF0},
-  {0x8D1CF08, 0x8D44D48},
-  {0x8D1CF18, 0x8D44D58},
-  {0x8D1CF78, 0x8D44DB8},
-  {0x8D1CF88, 0x8D44DC8},
-  {0x8D1CF68, 0x8D44DA8},
-  {0x8D1CF98, 0x8D44DD8},
-  {0x8D1CEB8, 0x8D44CF8},
-  {0x8D1CFA8, 0x8D44DE8},
-  {0x8D1CFB8, 0x8D44DF8},
-  {0x8D1CF28, 0x8D44D68},
-  {0x8D1CFC8, 0x8D44E08},
-  {0x8D1CFD8, 0x8D44E18},
-  {0x8D1CCA0, 0x8D44AE0},
-  {0x8D1CF38, 0x8D44D78},
-  {0x8D1CF48, 0x8D44D88},
-  {0x8D1CF58, 0x8D44D98},
-  {0x8D1CFE8, 0x8D44E28}
+  {0x3933BB0, 0x394E7C0, 0x3957BE0},
+  {0x6062D40, 0x60843C0, 0x6091180},
+  {0x3933150, 0x394DD60, 0x3957180},
+  {0x3BCCD30, 0x3BE7C20, 0x3BF12B0},
+  {0x4072770, 0x408BE40, 0x40956E0},
+  {0x40C1C90, 0x40DB370, 0x40E4C20},
+  {0x40C1D86, 0x40DB466, 0x40E4D16},
+  {0x3C21340, 0x3C3C2B0, 0x3C45A00},
+  {0x3BC399A, 0x3BDE88A, 0x3BE7F1A},
+  {0x3FB9216, 0x3FD28E6, 0x3FDC186},
+  {0xC76764, 0xC79354, 0xC7A734},
+  {0x4130A36, 0x4149FC6, 0x4153876},
+  {0x4130990, 0x4149F20, 0x41537D0},
+  {0x6651B68, 0x6673208, 0x6680368},
+  {0x8460ED0, 0x8487AD0, 0x8495450},  // Raytracing Enabled (byte), RE_NOTES "Lighting settings cost"
+  {0x87E70C0, 0x880EEC0, 0x0},  // 27387622: no static pointer found (881CA28 was wrong: steps 0); FwNow uses the scheduler's
+  {0x8A385B0, 0x8A60410, 0x8A6DF70},
+  {0x87CA6BC, 0x87F24FC, 0x880002C},
+  {0x87CA6F0, 0x87F2530, 0x8800060},
+  {0x87CA6E8, 0x87F2528, 0x8800058},
+  {0x86E09E8, 0x8707668, 0x8715068},
+  {0x8D65780, 0x8D8D5C0, 0x8D9B140},
+  {0x8AA26A8, 0x8ACA508, 0x8AD8068},
+  {0x8AA2738, 0x8ACA598, 0x8AD80F8},
+  {0x8CAA180, 0x8CD1FC0, 0x8CDFB40},
+  {0x8469A04, 0x8490624, 0x849DFA4},
+  {0x8469A08, 0x8490628, 0x849DFA8},
+  {0x8CAE4B8, 0x8CD62F8, 0x0},
+  {0x8A81B81, 0x8AA99E1, 0x0},
+  {0x8452850, 0x8479450, 0x0},
+  {0x848AFF9, 0x84B1C19, 0x84BF599},
+  {0x8CA6899, 0x8CCE6F9, 0x8CDC259},
+  {0x8CA69C0, 0x8CCE820, 0x8CDC380},
+  {0x8455FC8, 0x847CBC8, 0x848A548},
+  {0x8455F90, 0x847CB90, 0x848A510},
+  {0x8CA6B80, 0x8CCE9E0, 0x8CDC540},
+  {0x836223C, 0x8388E3C, 0x0},
+  {0x8CA6750, 0x8CCE5B0, 0x8CDC110},
+  {0x845C63E, 0x848323E, 0x0},
+  {0x8D1CED8, 0x8D44D18, 0x8D52898},
+  {0x8D1CEF8, 0x8D44D38, 0x8D528B8},
+  {0x8D1CCB0, 0x8D44AF0, 0x8D52670},
+  {0x8D1CF08, 0x8D44D48, 0x8D528C8},
+  {0x8D1CF18, 0x8D44D58, 0x8D528D8},
+  {0x8D1CF78, 0x8D44DB8, 0x8D52948},
+  {0x8D1CF88, 0x8D44DC8, 0x8D52958},
+  {0x8D1CF68, 0x8D44DA8, 0x8D52938},
+  {0x8D1CF98, 0x8D44DD8, 0x8D52968},
+  {0x8D1CEB8, 0x8D44CF8, 0x8D52878},
+  {0x8D1CFA8, 0x8D44DE8, 0x8D52978},
+  {0x8D1CFB8, 0x8D44DF8, 0x8D52988},
+  {0x8D1CF28, 0x8D44D68, 0x8D528E8},
+  {0x8D1CFC8, 0x8D44E08, 0x8D52998},
+  {0x8D1CFD8, 0x8D44E18, 0x8D529A8},
+  {0x8D1CCA0, 0x8D44AE0, 0x8D52660},
+  {0x8D1CF38, 0x8D44D78, 0x8D528F8},
+  {0x8D1CF48, 0x8D44D88, 0x8D52918},
+  {0x8D1CF58, 0x8D44D98, 0x8D52928},
+  {0x8D1CFE8, 0x8D44E28, 0x8D529B8},
+  {0xFFFF0001, 0, 0x8D52908},  // PreIntraLevelTransition: a gameplay state new in 27387622 (no older address)
 };
 int GameVer() { return g_ver; }  // perf.cpp: its own fixed addresses need buildid 26941194
 static int DetectGameVer() {
-  int v = g_imageSize == 0x1B224000 ? 0 : g_imageSize == 0x1B9A2000 ? 1 : -1;
+  int v = g_imageSize == 0x1B224000 ? 0 : g_imageSize == 0x1B9A2000 ? 1 : g_imageSize == 0x1B521000 ? 2 : -1;
 #ifndef RRVR_RELEASE
   // Lab only: vrlab_unknownver.txt in the game folder makes the mod treat the game as an unknown (updated) version,
   // so the update path can be tested without a game update (release list item 8).
+  if (FILE* bf = fopen((g_gameDir + "/vrlab_v2off.txt").c_str(), "r")) { if (fscanf(bf, "%d", &g_v2off) != 1) g_v2off = 0; fclose(bf); Log("VERSION lab switch vrlab_v2off.txt: off mask %d", g_v2off); }
   if (v >= 0 && GetFileAttributesA((g_gameDir + "/vrlab_unknownver.txt").c_str()) != INVALID_FILE_ATTRIBUTES) { v = -1; Log("VERSION lab switch vrlab_unknownver.txt: treated as an unknown game version"); }
 #endif
   return v;
 }
+#ifndef RRVR_RELEASE
+// Lab only (vrlab_crashlog.txt): log access violations and other fatal first-chance exceptions with the module and
+// offset of the faulting instruction and the return addresses found on the stack, to find a crash with no dump.
+static std::atomic<int> g_vehLeft{40};
+static void VehWhere(uint64_t a, char* out, size_t n) {
+  HMODULE m = nullptr; char name[MAX_PATH] = "?";
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &m) && m) {
+    GetModuleFileNameA(m, name, MAX_PATH); const char* b = strrchr(name, 92); snprintf(out, n, "%s+%llX", b ? b + 1 : name, (unsigned long long)(a - (uint64_t)m));
+  } else snprintf(out, n, "%llX", (unsigned long long)a);
+}
+static bool VehRead(const uint64_t* p, uint64_t* v) { __try { *v = *p; return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; } }
+static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS* e) {
+  DWORD c = e->ExceptionRecord->ExceptionCode;
+  if (c != EXCEPTION_ACCESS_VIOLATION && c != EXCEPTION_ILLEGAL_INSTRUCTION && c != EXCEPTION_STACK_OVERFLOW && c != EXCEPTION_INT_DIVIDE_BY_ZERO && c != 0xC0000409) return EXCEPTION_CONTINUE_SEARCH;
+  if (g_vehLeft.fetch_sub(1) <= 0) return EXCEPTION_CONTINUE_SEARCH;
+  char w[160]; VehWhere(e->ContextRecord->Rip, w, sizeof w);
+  ULONG_PTR info1 = e->ExceptionRecord->NumberParameters > 1 ? e->ExceptionRecord->ExceptionInformation[1] : 0;
+  ULONG_PTR info0 = e->ExceptionRecord->NumberParameters > 0 ? e->ExceptionRecord->ExceptionInformation[0] : 0;
+  char st[1800] = ""; size_t sl = 0; const uint64_t* sp = (const uint64_t*)e->ContextRecord->Rsp; int found = 0;
+  for (int i = 0; i < 256 && found < 10; i++) {
+    uint64_t v = 0; if (!VehRead(sp + i, &v)) break;
+    HMODULE m = nullptr;
+    if (v > 0x10000 && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)v, &m) && m) { char s2[160]; VehWhere(v, s2, sizeof s2); sl += snprintf(st + sl, sizeof st - sl, " %s", s2); if (sl >= sizeof st) break; found++; }
+  }
+  Log("CRASHLOG code %08lX at %s (%s %llX) thread %lu rax %llX rcx %llX rdx %llX | stack:%s", c, w, info0 == 1 ? "write" : info0 == 8 ? "exec" : "read",
+      (unsigned long long)info1, GetCurrentThreadId(), e->ContextRecord->Rax, e->ContextRecord->Rcx, e->ContextRecord->Rdx, st);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
 static uint32_t RV(uint32_t old) {
   if (g_ver == 0) return old;
   if (g_ver == 1) for (const auto& p : kRv) if (p.a == old) return p.b;
+  if (g_ver == 2) for (const auto& p : kRv) if (p.a == old) return p.c;
   return 0;
+}
+// Addresses written as their buildid 26941194 value (motion timing hooks): the same place in 27387622 (RE_NOTES
+// "Port to 27387622"), else unchanged; each use checks the bytes there, so a wrong version only turns the feature off.
+static uint32_t V1(uint32_t a) {
+  static const uint32_t k[][2] = {{0x24DE5ED, 0x24E74DD}, {0x1A707C0, 0x1A74D20}, {0x24DE674, 0x24E7564}, {0x1A673F0, 0x1A6B7F0},
+    {0x8728DF0, 0x87367F0}, {0x1A47550, 0x1A4B850}, {0x1A01378, 0x1A05888}, {0xC87390, 0xC88860}, {0xC873AB, 0xC888D2}};
+  if (g_ver == 2) { for (auto& p : k) if (p[0] == a) return p[1]; return 0; }
+  return a;
 }
 static HMODULE g_self;
 uint8_t* g_base;
@@ -362,8 +403,8 @@ static FwV28Fn g_origFwV28;
 static bool StepFillCheck() {
   static int ok = -1;
   if (ok < 0) {
-    uint8_t* c = g_base + 0x24DE5ED;  // call 1A707C0 at the end of the step body
-    ok = (c[0] == 0xE8 && (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) == 0x1A707C0) ? 1 : 0;
+    uint8_t* c = g_base + V1(0x24DE5ED);  // call 1A707C0 at the end of the step body
+    ok = (c[0] == 0xE8 && (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) == V1(0x1A707C0)) ? 1 : 0;
     Log("STEPFILL code check %s", ok ? "ok" : "FAILED (other game version): off");
   }
   return ok == 1;
@@ -413,11 +454,13 @@ typedef void(__fastcall* BlendApplyFn)(uint8_t* W, float t);
 static BlendApplyFn g_origBlendApply;
 static std::atomic<int> g_blendAll{0}, g_blendLog{0};
 static std::atomic<uint8_t*> g_lastFw{nullptr};
+// The framework object: the static pointer where known, else (27387622) the one the scheduler call last got.
+static uint8_t* FwNow() { if (g_fwSingleton) return *g_fwSingleton; return g_lastFw.load(); }
 static std::atomic<uint64_t> g_blendExtra{0}, g_blendFrames{0};
 static std::atomic<uint32_t> g_logicTick{0};  // logic steps run so far (build 30 rotation blend)
 static uint8_t* PickableFromHandle(uint32_t h) {
   if (!h) return nullptr;
-  uint8_t* tab = *(uint8_t**)(g_base + 0x8728DF0);
+  uint8_t* tab = *(uint8_t**)(g_base + V1(0x8728DF0));
   if (!tab) return nullptr;
   uint8_t* pool = *(uint8_t**)(tab + (h & 0xF) * 0x60 + 0x48);
   if (!pool) return nullptr;
@@ -428,22 +471,27 @@ static uint8_t* PickableFromHandle(uint32_t h) {
 static void __fastcall BlendApplyHook(uint8_t* W, float t) {
   uint8_t* fw = g_lastFw.load();
   int steps = fw ? *(int*)(fw + 0xC0) : -1;
-  uint64_t before = W ? *(uint64_t*)(W + 0x220) : 0, pend = W ? *(uint64_t*)(W + 0x280) : 0;
-  uint32_t nInterp = W ? *(uint32_t*)(W + 0xBF0) : 0;
+  // 27387622 (build 85, static read of 1A6B7F0 / 1A6B740 / 1A4B850): the blend apply ignores its argument and takes the
+  // world from the global 8736E28; the world layout moved by 0x20: list W+0x240/+0x248 (was 0x220), pending W+0x2A0,
+  // interpolated list W+0xC10/+0xC18 (was 0xBF0/0xBF8). Build 81 crashed reading the old 0xBF8 slot.
+  uint8_t* Wl = W; size_t d = 0;
+  if (g_ver == 2) { Wl = *(uint8_t**)(g_base + 0x8736E28); d = 0x20; }
+  uint64_t before = Wl ? *(uint64_t*)(Wl + 0x220 + d) : 0, pend = Wl ? *(uint64_t*)(Wl + 0x280 + d) : 0;
+  uint32_t nInterp = Wl ? *(uint32_t*)(Wl + 0xBF0 + d) : 0;
   if (steps > 0) g_logicTick += (uint32_t)steps;
   g_origBlendApply(W, t);
   int mode = g_blendAll.load();
   int extra = 0;
-  if (W && mode && !g_twinFrozen.load() && (mode == 2 || steps == 0)) {
-    auto reg = (void(__fastcall*)(uint8_t*, uint8_t*))(g_base + 0x1A47550);
-    uint32_t* hs = *(uint32_t**)(W + 0xBF8);
+  if (Wl && mode && !g_twinFrozen.load() && (mode == 2 || steps == 0)) {
+    auto reg = (void(__fastcall*)(uint8_t*, uint8_t*, int))(g_base + V1(0x1A47550));
+    uint32_t* hs = *(uint32_t**)(Wl + 0xBF8 + d);
     for (uint32_t i = 0; hs && i < nInterp; i++) {
       uint8_t* p = PickableFromHandle(hs[i]);
       if (!p) continue;
       void** vt = *(void***)p;
       if (!((bool(__fastcall*)(uint8_t*, uint32_t))vt[1])(p, 0x2371CC09)) continue;
       if (*(int*)(p + 0x198) != 0) continue;  // already on the list: blended by the game above
-      reg(W, p);
+      reg(Wl, p, 1);  // 27387622: third argument 1 = also append to the list, as the game's own callers pass (garbage before)
       ((void(__fastcall*)(uint8_t*, float))vt[8])(p, t);
       extra++;
     }
@@ -457,13 +505,14 @@ static void __fastcall BlendApplyHook(uint8_t* W, float t) {
   }
 }
 static void BlendHookInstall() {
+  if (g_v2off & 4) return;
   static bool tried = false;
   if (tried) return;
   tried = true;
-  uint8_t* c = g_base + 0x24DE674;
-  if (c[0] != 0xE8 || (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) != 0x1A673F0) { Log("BLENDALL call site check FAILED (other game version): off"); return; }
+  uint8_t* c = g_base + V1(0x24DE674);
+  if (c[0] != 0xE8 || (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) != V1(0x1A673F0)) { Log("BLENDALL call site check FAILED (other game version): off"); return; }
   void* o = nullptr;
-  if (PatchCallSite(c, (void*)&BlendApplyHook, &o)) { g_origBlendApply = (BlendApplyFn)o; Log("BLENDALL blend call at exe+24DE674 hooked"); }
+  if (PatchCallSite(c, (void*)&BlendApplyHook, &o)) { g_origBlendApply = (BlendApplyFn)o; Log("BLENDALL blend call at exe+%X hooked", V1(0x24DE674)); }
   else Log("BLENDALL patch failed");
   extern void RotBlendInstallFwd(); RotBlendInstallFwd();
 }
@@ -534,12 +583,12 @@ static void RotBlendInstall() {
   static bool tried = false;
   if (tried) return;
   tried = true;
-  uint8_t* c = g_base + 0x1A01378;
-  if (g_ver != 1 || c[0] != 0xE8 || (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) != 0xC87390) { Log("BLENDROT call site check FAILED (other game version): off"); return; }
-  const uint8_t* f = g_base + 0xC873AB;  // lea r8,[rcx+0x3E0] / lea rdx,[rcx+0x3F0]: the rows the blend copies
+  uint8_t* c = g_base + V1(0x1A01378);
+  if (g_ver < 1 || c[0] != 0xE8 || (int64_t)(c + 5 + *(int32_t*)(c + 1) - g_base) != V1(0xC87390)) { Log("BLENDROT call site check FAILED (other game version): off"); return; }
+  const uint8_t* f = g_base + V1(0xC873AB);  // lea r8,[rcx+0x3E0] / lea rdx,[rcx+0x3F0]: the rows the blend copies
   if (!(f[0] == 0x4C && f[1] == 0x8D && f[2] == 0x81 && *(const uint32_t*)(f + 3) == 0x3E0)) { Log("BLENDROT blend body check FAILED: off"); return; }
   void* o = nullptr;
-  if (PatchCallSite(c, (void*)&CompBlendHook, &o)) { g_origCompBlend = (CompBlendFn)o; Log("BLENDROT component blend call at exe+1A01378 hooked"); }
+  if (PatchCallSite(c, (void*)&CompBlendHook, &o)) { g_origCompBlend = (CompBlendFn)o; Log("BLENDROT component blend call at exe+%X hooked", V1(0x1A01378)); }
   else Log("BLENDROT patch failed");
 }
 void RotBlendInstallFwd() { RotBlendInstall(); }
@@ -671,7 +720,7 @@ static TickStats g_ts;
 static int64_t g_totalFrames;
 
 static void LogState(uint8_t* app) {
-  uint8_t* fw = g_fwSingleton ? *g_fwSingleton : nullptr;
+  uint8_t* fw = FwNow();
   Log("STATE limit globals min %.2f max %.2f | app min %.2f max %.2f nolimit %d/%d focus %d sleepflag %d | stereo %d eyedist %.4f screensize %.4f | fw %p",
       g_limitMin ? *g_limitMin : -99.f, g_limitMax ? *g_limitMax : -99.f,
       app ? *(float*)(app + 0x4A8) : -99.f, app ? *(float*)(app + 0x4B0) : -99.f,
@@ -697,7 +746,7 @@ static const StateDef kStates[] = {
   {"GenericNoInput", 0x8D1CF68, 0}, {"GenericUI", 0x8D1CF98, 1}, {"GenericUIandPause", 0x8D1CEB8, 1}, {"Popup", 0x8D1CFA8, 1},
   {"MainMenu", 0x8D1CFB8, 1}, {"PostLoading", 0x8D1CF28, 0}, {"PortalAnimation", 0x8D1CFC8, 0}, {"NPCInteraction", 0x8D1CFD8, 0},
   {"PauseMenu", 0x8D1CCA0, 1}, {"8bitMenu", 0x8D1CF38, 1}, {"IntraLevelTransition", 0x8D1CF48, 0}, {"LoadingSequence", 0x8D1CF58, 1},
-  {"LoadingRequested", 0x8D1CFE8, 1}};
+  {"LoadingRequested", 0x8D1CFE8, 1}, {"PreIntraLevelTransition", 0xFFFF0001, 0}};  // last: 27387622 only
 static bool Readable(const void* p, size_t n) {
   if (!p || (uintptr_t)p < 0x10000) return false;
   MEMORY_BASIC_INFORMATION mbi{};
@@ -733,7 +782,7 @@ static int ReadGameplayState() {
 }
 static const StateDef* StateByIndex(int idx) {
   if (idx < 0) return nullptr;
-  for (auto& s : kStates) if (*(int32_t*)(g_base + RV(s.rva) + 8) == idx) return &s;
+  for (auto& s : kStates) { uint32_t r = RV(s.rva); if (r && *(int32_t*)(g_base + r + 8) == idx) return &s; }
   return nullptr;
 }
 static std::atomic<int> g_aspFix{1}, g_aspSim{-1};  // build 71: force 16:9 for the screen; lab: set the game's own preset
@@ -756,7 +805,12 @@ static void UpdateAuto() {
   // Build 42: the main menu (state PortalAnimation) is a 3D scene drawn in the eyes with a WebM in it, not a video
   // (Steve's build 41 run: it showed as a flat screen in the black room; his motion capture at 20:58:39 shows the 3D menu).
   if (d && d->rva == 0x8D1CFC8) video = false;
-  int want = video ? 1 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
+  // Build 86 (Steve, build 85 on 27387622: main menu for a second, then black with only the HUD): on the new game the
+  // boot menu reads as state MainMenu (index 12, the old PortalAnimation index), so Auto took it as a flat screen with a
+  // video and put the black room up. Same rule as build 42: on 27387622 MainMenu is the 3D menu scene, never a video.
+  bool menu3d = d && g_ver == 2 && d->rva == 0x8D1CFB8;
+  if (menu3d) video = false;
+  int want = video ? 1 : menu3d ? 0 : d ? d->screen : 1;  // unknown or unreadable (title, start-up): flat screen
   g_stateScreen = want;
   if (st != g_stateLast) { g_stateLast = st; Log("STATE gameplay state %d %s", st, d ? d->name : "(unknown)"); }
   static int lastWant = -1; static bool lastVideo;
@@ -953,9 +1007,9 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   int frozen = twin ? twinPhase : 0;
   g_twinFrozen = frozen; AltTwinFrame(frozen ? 2 : 1);
   if (g_vrOn && !frozen) XrPaceWait();
-  if (g_vrOn && g_base && g_ver >= 0 && g_sharpen >= 0) *(float*)(g_base + RV(0x8CA6750)) = g_sharpen;
+  if (!(g_v2off & 8) && g_vrOn && g_base && g_ver >= 0 && g_sharpen >= 0) *(float*)(g_base + RV(0x8CA6750)) = g_sharpen;
   CullWiden();
-  if (g_vrOn && g_base && g_ver >= 0 && g_rtLight >= 0 && RV(0x8460ED0)) *(uint8_t*)(g_base + RV(0x8460ED0)) = (uint8_t)g_rtLight;
+  if (!(g_v2off & 8) && g_vrOn && g_base && g_ver >= 0 && g_rtLight >= 0 && RV(0x8460ED0)) *(uint8_t*)(g_base + RV(0x8460ED0)) = (uint8_t)g_rtLight;
   ++g_gameFrameNo;
   { static bool t; if (!t) { t = true; Log("THREAD frame hook (head pose read) on thread %u", GetCurrentThreadId()); } }
   if (g_vrOn && ((g_camOverride && !g_panelNow) || g_stageNow) && !frozen) HeadForFrame();
@@ -983,7 +1037,7 @@ static uint64_t __fastcall FrameHook(void* appv, void* a2, void* a3, void* a4) {
   if (s.last) { double dt = double(now.QuadPart - s.last) / g_qpf.QuadPart; if (dt > s.dtMax) s.dtMax = dt; }
   s.last = now.QuadPart;
   s.frames++;
-  uint8_t* fw = g_fwSingleton ? *g_fwSingleton : nullptr;
+  uint8_t* fw = FwNow();
   if (fw) {
     int steps = *(int*)(fw + 0xC0);
     int mode = *(int*)(fw + 0xA8);
@@ -1549,7 +1603,7 @@ static void OverrideEye(int eye, uint8_t* rec) {
   if (v == 0 && g_camTrace > 0) {
     g_camTrace--;
     LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
-    uint8_t* fw = g_fwSingleton ? *g_fwSingleton : nullptr;
+    uint8_t* fw = FwNow();
     Log("CAMTRACE t %.3f frame %u steps %d interp %.3f | C %.4f %.4f %.4f | R %.5f %.5f %.5f | U %.5f %.5f %.5f | B %.5f %.5f %.5f",
         tq.QuadPart * 1000.0 / g_qpf.QuadPart, g_gameFrameNo.load(), fw ? *(int*)(fw + 0xC0) : -1, fw ? *(float*)(fw + 0xD8) : -1.f,
         C[0], C[1], C[2], R[0], R[1], R[2], U[0], U[1], U[2], B[0], B[1], B[2]);
@@ -2589,8 +2643,11 @@ static void HandleCommand(const std::string& line) {
   else if (c == "recenter") { XrRecenter(); g_recenterHead = 1; Log("CMD recenter"); }
   else if (c == "menu") { if (a == "off") MenuClose(); else MenuOpen(); }
   else if (c == "menusnap") {  // lab: save the menu picture as a BMP in the snaps folder
-    std::lock_guard<std::mutex> l(g_menuMu); MenuDraw();
-    std::string p = SnapDir() + "/" + (a.empty() ? std::string("menu") : a) + ".bmp";
+    std::lock_guard<std::mutex> l(g_menuMu);
+    int t = -1, r = 0; char nm[64] = {}; sscanf(line.c_str(), "%*s %63s %d %d", nm, &t, &r);  // optional tab and row (README shots)
+    if (t >= 0 && t < (int)g_tabs.size()) { g_tab = t; g_row = (r >= 0 && r < (int)g_tabs[t].rows.size()) ? r : 0; }
+    MenuDraw();
+    std::string p = SnapDir() + "/" + (nm[0] ? std::string(nm) : std::string("menu")) + ".bmp";
     MenuSaveBmp(p); Log("CMD menu picture -> %s", p.c_str()); }
   else if (c == "depth") { g_depth = (float)atof(arg); Log("CMD stage depth %.2f", (float)g_depth); }
   else if (c == "planed") { g_planeD = (float)atof(arg); Log("CMD stage plane distance %.2f (0 = auto, last auto %.2f)", (float)g_planeD, g_lastPlaneD); }
@@ -2801,7 +2858,7 @@ static std::string ReadBuildId() {
 }
 
 static DWORD WINAPI StartThread(void*) {
-  { MODULEINFO mi0{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi0, sizeof mi0); g_imageSize = mi0.SizeOfImage; g_ver = DetectGameVer(); }
+  { MODULEINFO mi0{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi0, sizeof mi0); g_imageSize = mi0.SizeOfImage; g_ver = DetectGameVer(); if (g_v2off & 1) g_dlssEyes = 0; }
 #ifndef RRVR_RELEASE
   PerfEarly();        // lab only: forced engine options (vrlab_opts.txt), must be in place before the engine reads them
   PerfMarkersInit();  // lab only: engine GPU markers for PIX (vrlab_pix.txt)
@@ -2815,7 +2872,7 @@ static DWORD WINAPI StartThread(void*) {
   QueryPerformanceFrequency(&g_qpf);
   MODULEINFO mi{}; GetModuleInformation(GetCurrentProcess(), (HMODULE)g_base, &mi, sizeof mi);
   g_imageSize = mi.SizeOfImage;
-  Log("VERSION image size 0x%zX: %s", g_imageSize, g_ver == 0 ? "buildid 26720422 (addresses as in HOOK_MAP)" : g_ver == 1 ? "buildid 26941194 (ported addresses, RE_NOTES 'Port to 26941194')" : "UNKNOWN: fixed-address features off");
+  Log("VERSION image size 0x%zX: %s", g_imageSize, g_ver == 0 ? "buildid 26720422 (addresses as in HOOK_MAP)" : g_ver == 1 ? "buildid 26941194 (ported addresses, RE_NOTES 'Port to 26941194')" : g_ver == 2 ? "buildid 27387622 (ported addresses, RE_NOTES 'Port to 27387622')" : "UNKNOWN: fixed-address features off");
   char exe[MAX_PATH]; GetModuleFileNameA(nullptr, exe, MAX_PATH);
   WIN32_FILE_ATTRIBUTE_DATA fa{}; GetFileAttributesExA(exe, GetFileExInfoStandard, &fa);
   Log("EXE %s size %llu base %p image size 0x%zX steam buildid %s", exe,
@@ -2852,7 +2909,7 @@ static DWORD WINAPI StartThread(void*) {
     Log("GLOBAL eye distance exe+%X screen size exe+%X (HOOK_MAP 848AFD4 / 848AFD8) now %.4f / %.4f",
         (unsigned)((uint8_t*)g_eyeDist - g_base), (unsigned)((uint8_t*)g_screenSize - g_base), *g_eyeDist, *g_screenSize);
   }
-  if (pTick && pLimit && pStereo && g_ver >= 0) {  // unknown version: no fixed address (it would read the exe header as a pointer)
+  if (pTick && pLimit && pStereo && g_ver >= 0 && RV(0x87E70C0)) {  // unknown version: no fixed address (it would read the exe header as a pointer)
     g_fwSingleton = (uint8_t**)(g_base + RV(0x87E70C0));
     Log("GLOBAL framework singleton at static exe+%X (no signature yet; per-version address) now %p", RV(0x87E70C0), *g_fwSingleton);
   }
@@ -2976,17 +3033,20 @@ static DWORD WINAPI StartThread(void*) {
     Sig sSb{"SB_ONDRAWUI_BODY", "8B 84 87 C4 FC 00 00 48 8B 8F B0 FC 00 00 48 69 C0 D0 B6 04 00 48 01 C1 48 81 C1 78 45 03 00 E8 ?? ?? ?? ?? 44 8B 63 10 41 83 FC FF", 0xC76764};
     Sig sWb{"WEBM_UPDATE_FRAME", "80 BE A2 01 00 00 01 0F 85 ?? ?? ?? ?? 31 ED 83 BE 14 01 00 00 FF 74 32", 0x4130A36};
     Sig sRu{"UI_RENDERUI_GET_TARGET", "49 8B 4E 08 C6 44 24 20 00 48 8D 54 24 60 4C 8D 84 24 B0 00 00 00 41 B1 01 C5 F8 77 E8 ?? ?? ?? ??", 0x40C1D86};
-    uint8_t* ru = FindOnce(sRu);
+    uint8_t* ru = (g_v2off & 2) ? nullptr : FindOnce(sRu);
     if (ru && ru - g_base == RV(0x40C1D86) && RipTarget(ru + 29, ru + 33) == g_base + RV(0x4072770)) { void* f = g_base + RV(0x40C1C90); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderUI, (void**)&g_origRenderUI); Log("HOOK RenderUI exe+40C1C90: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     Sig sRl{"UI_RENDER_LATE_CALL", "F6 D3 4C 8B 8C 24 70 0A 00 00 4C 8D 84 24 78 0D 00 00 80 E3 01 88 5C 24 28 48 8B 84 24 90 00 00 00 48 89 44 24 20 48 8B 8C 24 88 00 00 00 48 89 FA", 0x3BC399A};
-    uint8_t* rl = FindOnce(sRl);
+    uint8_t* rl = (g_v2off & 2) ? nullptr : FindOnce(sRl);
     if (rl && rl - g_base == RV(0x3BC399A) && RipTarget(rl + 0x32, rl + 0x36) == g_base + RV(0x3C21340)) { void* f = g_base + RV(0x3C21340); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookRenderLate, (void**)&g_origRenderLate); Log("HOOK RenderLate exe+3C21340: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     else Log("HOOK RenderLate not hooked (signature or call target moved)");
-    uint8_t* u = FindOnce(sUi); uint8_t* s = FindOnce(sSb); uint8_t* w = FindOnce(sWb);
+    uint8_t* u = (g_v2off & 2) ? nullptr : FindOnce(sUi); uint8_t* s = (g_v2off & 2) ? nullptr : FindOnce(sSb); uint8_t* w = (g_v2off & 2) ? nullptr : FindOnce(sWb);
     if (u && u - g_base == RV(0x3FB9216)) { void* f = u - 0xA6; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookOnDrawUI, (void**)&g_origOnDrawUI); Log("HOOK menus/video drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     if (s && s - g_base == RV(0xC76764)) { void* f = s - 0xD4; MH_STATUS c1 = MH_CreateHook(f, (void*)&HookSbDrawUI, (void**)&g_origSbDrawUI); Log("HOOK HUD drawer exe+%X: %s %s", (unsigned)((uint8_t*)f - g_base), MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
     if (w && w - g_base == RV(0x4130A36)) { void* f = g_base + RV(0x4130990); MH_STATUS c1 = MH_CreateHook(f, (void*)&HookWebm, (void**)&g_origWebm); Log("HOOK video frame upload exe+4130990: %s %s", MH_StatusToString(c1), MH_StatusToString(MH_EnableHook(f))); }
   }
+#ifndef RRVR_RELEASE
+  if (GetFileAttributesA((g_gameDir + "/vrlab_crashlog.txt").c_str()) != INVALID_FILE_ATTRIBUTES) { AddVectoredExceptionHandler(0, CrashVeh); Log("CRASHLOG armed (vrlab_crashlog.txt)"); }
+#endif
   CaptureStart();
   SettingsLoad();
   InstallInputHooks();

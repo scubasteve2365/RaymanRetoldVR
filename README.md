@@ -4,7 +4,7 @@
 
 True stereo VR for Rayman Legends Retold. Both eyes are drawn from the same game tick, so there is no alternate-eye shimmer and no warping. You stand inside the game's 3D world, or play it on a big screen with real depth, seated with a gamepad; there are no motion controls. DLSS works in both eyes.
 
-**Download:** see [Releases](../../releases).
+**Download:** see [Releases](../../releases). Version 1.0.1 is for the game update of 18 December 2026 (Steam build 27387622).
 
 **Support:** Rayman Legends Retold VR is free. If you enjoy it, you can [buy me a coffee](https://buymeacoffee.com/scubasteve2365).
 
@@ -98,6 +98,7 @@ Settings are saved in `RaymanRetoldVR.ini` in the game folder. You never need to
 | Stereo | Native (the default): the game draws both eyes every frame. Rebuilt Stereo: the game draws one eye a frame and the other is rebuilt from depth for the same moment. Much faster, but the edges of moving things can show small errors |
 | DLSS output size | The size DLSS draws each eye at before the game's last steps. The game uses 87.5%. Lower is softer and faster |
 | DLSS model | Game's (J, the default) is sharper in motion. Older (F) is a little faster and softer |
+| Water | The game's water quality, which the game's own menu does not show. Lowest (the default) gives flat water that looks the same in both eyes. Low and Medium add ripples, but their sparkle differs between the eyes. Game's leaves the game's own setting |
 
 ### Mod Menu
 
@@ -144,6 +145,7 @@ In Virtual Desktop use Godlike or Ultra at 72 or 90 Hz. Lower the mod's Resoluti
 - Screen view is still being polished: the picture can look slightly stretched up and down, the camera can lose Rayman on vertical climbs, and world prompts can flicker.
 - Some plants in The Winds of Strange can look lit in one eye and darker in the other. This is the game's own shading, not the mod, and it shows in Native and Rebuilt Stereo alike.
 - After a game update the mod may not know the new game version. The game still starts and VR still works, but the picture stays on the flat screen and some features switch off. The mod menu then says "Game version not known to this mod". Look for a mod update.
+- The green light beams of the spy cameras in the underwater levels can show in one eye only, or point a different way in each eye. A fix is planned.
 - With no headset or no OpenXR runtime, the game simply starts flat on the monitor.
 
 ## Good to know

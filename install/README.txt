@@ -24,7 +24,7 @@ LB and RB (or Page Up and Page Down) switch tabs. Up and down choose a row, left
 - General: Recenter, Take snapshot (saves what each eye sees, for bug reports), Resolution, Sharpening, Reset to defaults.
 - 3D view: View mode, World size (smaller is a model with strong 3D, bigger is closer to life size), Camera turns, Game HUD in 3D, HUD size, World prompts.
 - Screen view: View mode, Screen distance, Screen size, Screen depth, Pop-out, Background (Black, or Green for chroma key passthrough).
-- Performance: Stereo (Native or Rebuilt), DLSS output size, DLSS model.
+- Performance: Stereo (Native or Rebuilt), DLSS output size, DLSS model, Water (Lowest by default: flat water that matches in both eyes).
 - Mod Menu: where this menu opens.
 Settings are saved in RaymanRetoldVR.ini in the game folder. You never need to edit it.
 
