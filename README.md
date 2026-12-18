@@ -107,6 +107,29 @@ Settings are saved in `RaymanRetoldVR.ini` in the game folder. You never need to
 |---|---|
 | Menu distance, Menu size, Menu height | Where this menu opens and how big it is |
 
+## Recommended game settings
+
+<img src="docs/images/recommended-settings.png" alt="Recommended starting settings in the game's graphics menu" width="90%">
+
+A starting point for a Quest 3 on Virtual Desktop with an RTX 4080 or 5070 class card, set in the game's own graphics menu. Not measured on those cards, so adjust from there.
+
+| Setting | Start with | Why |
+|---|---|---|
+| Upscaler | DLSS, Favor Performance | Runs once per eye: the biggest fps lever |
+| Motion blur | Off | The mod turns it off in VR anyway |
+| Shadow quality | Low or Medium | Shadows are drawn per eye and cost a lot |
+| Global illumination quality | Medium | The ray traced lighting the mod keeps on. Lower looks flat |
+| Global illumination resolution | Low | Much cheaper lighting, hard to spot in a headset |
+| RT specular reflections | Off | Expensive, small payoff in VR |
+| RT reflections resolution | Low | Not used with reflections off |
+| Post effect resolution | 75 | Cheaper glow and haze, barely visible |
+| Post effect upscale method | Lanczos | Sharper, almost free |
+| Reflection probe resolution | 512 | Cheap stand-in reflections, fine at 512 |
+| Spotlight shadow update count | 4 | Fewer shadow redraws per frame |
+| Spotlight shadow resolution | 1024 | A good middle ground |
+
+In Virtual Desktop use Godlike or Ultra at 72 or 90 Hz. Lower the mod's Resolution row only if fps still drops.
+
 ## Performance tips
 
 - Lower the resolution in SteamVR (per application video settings) or in Virtual Desktop first. The menu's Resolution row also works.
