@@ -57,7 +57,7 @@ static void DlssStat();
 #include "rrvr_version.h"
 static const char* kBuild = RRVR_VERSION;  // player build: no lab commands, no lab probes
 #else
-static const char* kBuild = "build 86 lab (27387622: main menu 3D again, Water default Lowest, smoothing back) 2026-12-18";
+static const char* kBuild = "build 100 lab, HUD panel every frame in Rebuilt";
 #endif
 bool AltInstall(uint8_t* e1, uint8_t* e2); void AltSet(int mode); int AltMode(); int AltDrawEye(); void AltStats(char* out, size_t n); int AltPickEye(); void AltTwinFrame(int eye); void AltTwinStats(char* out, size_t n); void AltBeat(); void AltWatchdog(uint8_t* base, size_t size); void AltSuspend(bool on); int AltChosen(); extern std::atomic<int> g_altSuspendOn;
 bool RbRebuiltOk(); bool RbCommand(const std::string& c, const std::string& line); void RbSlEye(int engineEye); void RbNoteCams(int v, const float* out, const float cams[2][16]); void RbSetCap(int on); void RbDumpStart(const char* path); void RbStats(char* out, size_t n);
@@ -302,7 +302,7 @@ void XrSetQuadCrop(int eye, float u0, float u1); void XrQuadCropOn(bool on); voi
 // back to its 16:9 preset while the screen has depth, so it draws only a 16:9 band of the eye picture (fewer pixels,
 // and the HUD is laid out for 16:9 as on a monitor).
 static std::atomic<float> g_stageAspect{16.f / 9.f};
-static std::atomic<int> g_stageLetter{1};
+std::atomic<int> g_stageLetter{0};  // build 90: 0 by default (Silhouette fix row), the menu sets it
 static std::atomic<float> g_popOut{0.f};   // build 62: Screen view Pop-out, 0..1 (menu 0..100%)
 static std::atomic<int> g_stageLog{0};
 // Screen log (2026-12-16, for Steve's run: Rayman left the Screen view on a climb). While Screen view is on, every 0.5 s
@@ -1246,6 +1246,59 @@ static bool PtrOk(const void* p, size_t n);
 using LightQFn = void*(__fastcall*)(uint8_t*, uint8_t*, uint8_t);
 static LightQFn g_origLightQ;
 static std::atomic<int> g_lightZ{2}; static std::atomic<int> g_lightZLog{2}; static std::atomic<uint32_t> g_lightZN{0};
+// Build 87 (Steve, 2026-12-18): the green light cone of the underwater spy cameras differed per eye (one eye
+// right, the other a frozen old copy: always on, always off, or pointing an old way). The cone is the game's "shadow
+// zones" light mask (DrawShadowZonesLightMask, shader shadow_zones_clipped_mesh). Its renderer (one object, vtable
+// slot +0x60, exe+C7D3F0 on 27387622) keeps two light lists at +0x180 / +0x188: the game fills the back one
+// (+0x188) once a frame under the lock at +0x190, and every render call swaps them and draws the front. The engine's
+// stereo draws two views a frame, so the lists are swapped twice: one eye always gets the fresh list, the other the
+// list from when stereo started. Fix: on the second call in the same render frame the lists are swapped back first
+// (under the game's lock), so the game's own swap gives the second view the same list as the first. One render a
+// frame (flat, Rebuilt, Own Stereo) never takes that path. Lab `szfix 0` turns it off.
+using SzRenderFn = void(__fastcall*)(void*, void*, void*, void*);
+using SzLockFn = void(__fastcall*)(void*);
+static SzRenderFn g_origSzRender; static SzLockFn g_szLock, g_szUnlock;
+static std::atomic<int> g_szFix{1}; static std::atomic<uint32_t> g_szCalls{0}, g_szPre{0};
+static uint32_t g_szFrame = 0xFFFFFFFF; static void* g_szSelf; static std::atomic<int> g_szLog{6};
+static void __fastcall SzRenderHook(void* self, void* a2, void* view, void* a4) {
+  g_szCalls++;
+  uint32_t f = *(volatile uint32_t*)(g_base + RV(0x86E09E8));
+  bool second = f == g_szFrame && self == g_szSelf;
+  g_szFrame = f; g_szSelf = self;
+  if (second && g_szFix.load()) {
+    uint8_t* o = (uint8_t*)self;
+    g_szLock(o + 0x190); void* t = *(void**)(o + 0x180); *(void**)(o + 0x180) = *(void**)(o + 0x188); *(void**)(o + 0x188) = t; g_szUnlock(o + 0x190);
+    g_szPre++;
+  }
+  if (g_szLog.load() > 0) { g_szLog--; Log("SZONE render frame %u self %p view %p second %d fix %d thread %lu", f, self, view, (int)second, g_szFix.load(), GetCurrentThreadId()); }
+  g_origSzRender(self, a2, view, a4);
+}
+static void SzInstall() {
+  if (g_ver != 2) { Log("HOOK shadow zones per-eye list NOT installed (only mapped for 27387622)"); return; }
+  Sig s{"SZONE_RENDER", "41 56 56 57 53 48 83 EC 48 4C 89 C6 48 89 CF 48 8D 99 90 01 00 00 48 89 D9 E8 ?? ?? ?? ?? C4 E3 79 04 87 80 01 00 00 4E", 0xC7D3F0};
+  uint8_t* fn = FindOnce(s);
+  if (!fn || fn[0x33] != 0xE8) { Log("HOOK shadow zones per-eye list NOT installed (function not found)"); return; }
+  g_szLock = (SzLockFn)(fn + 0x1E + *(int32_t*)(fn + 0x1A)); g_szUnlock = (SzLockFn)(fn + 0x38 + *(int32_t*)(fn + 0x34));
+  // The vtable slot that holds the function: a pointer to it in a readable, non-executable section.
+  auto dos = (IMAGE_DOS_HEADER*)g_base; auto nt = (IMAGE_NT_HEADERS64*)(g_base + dos->e_lfanew); auto sec = IMAGE_FIRST_SECTION(nt);
+  void** slot = nullptr; int hits = 0;
+  for (int i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
+    if ((sec->Characteristics & IMAGE_SCN_MEM_EXECUTE) || !(sec->Characteristics & IMAGE_SCN_MEM_READ)) continue;
+    uint8_t* p = g_base + sec->VirtualAddress; uint8_t* end = p + (sec->Misc.VirtualSize & ~7u);
+    while (p < end) {
+      MEMORY_BASIC_INFORMATION mbi{}; if (!VirtualQuery(p, &mbi, sizeof mbi)) break;
+      uint8_t* re = (uint8_t*)mbi.BaseAddress + mbi.RegionSize; if (re > end) re = end;
+      if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        for (uint8_t* q = p; q + 8 <= re; q += 8) if (*(uint8_t**)q == fn) { slot = (void**)q; hits++; }
+      p = re;
+    }
+  }
+  DWORD old;
+  if (hits != 1 || !VirtualProtect(slot, 8, PAGE_READWRITE, &old)) { Log("HOOK shadow zones per-eye list NOT installed (%d vtable slots)", hits); return; }
+  g_origSzRender = (SzRenderFn)*slot; *slot = (void*)&SzRenderHook; VirtualProtect(slot, 8, old, &old);
+  Log("HOOK shadow zones per-eye list: vtable slot exe+%X now the hook (function exe+%X, lock exe+%X, unlock exe+%X)",
+      (unsigned)((uint8_t*)slot - g_base), (unsigned)(fn - g_base), (unsigned)((uint8_t*)g_szLock - g_base), (unsigned)((uint8_t*)g_szUnlock - g_base));
+}
 static void* __fastcall LightQHook(uint8_t* q, uint8_t* view, uint8_t idx) {
   uint8_t* ra = (uint8_t*)_AddressOfReturnAddress();
   void* r = g_origLightQ(q, view, idx);
@@ -2545,6 +2598,8 @@ static void HandleCommand(const std::string& line) {
   char cmd[64] = {}, arg[64] = {};
   if (sscanf(line.c_str(), "%63s %63s", cmd, arg) < 1) return;
   std::string c = cmd, a = arg;
+  if (c == "hudeye") { extern std::atomic<int> g_hudAnyEye; g_hudAnyEye = atoi(arg); Log("CMD HUD panel from the drawn eye in one eye a tick: %d", atoi(arg)); return; }
+  if (c == "rbtest") { g_rbTest = std::max(0, std::min(kRbTestN - 1, atoi(arg))); RbTestApply(); return; }  // build 97 test: same as the menu row
   // Build 42: outside the chain below (the compiler limits how deep an if/else chain may nest).
   if (c == "ovmask") { g_ovMask = atoi(arg); Log("CMD eye record override mask %d (1 transform 2 fov 4 aspect 8 offset 16 position only 32 rotation only; 15 normal)", g_ovMask.load()); return; }
   if (c == "sp") {   // lab: sp <eye|-1> <hex off> <count> [f|i|x]: values at the frame slot (eye -1) or at the eye block
@@ -2593,6 +2648,7 @@ static void HandleCommand(const std::string& line) {
   if (c == "uiswapc") { void UiSwapClass(unsigned, unsigned, int, float); unsigned w = 0, h = 0; int f = 0; float v = 0; sscanf(line.c_str(), "%*s %u %u %d %f", &w, &h, &f, &v); UiSwapClass(w, h, f, v); return; }
   if (c == "uiswap") { void UiSwap(unsigned long long, float); unsigned long long r = 0; float v = 0; sscanf(line.c_str(), "%*s %llx %f", &r, &v); UiSwap(r, v); return; }
   if (c == "uiskip") { void UiProbeSkip(int, int); int dd = 0, nn = -1; sscanf(line.c_str(), "%*s %d %d", &dd, &nn); UiProbeSkip(dd, nn); return; }
+  if (c == "szfix") { g_szFix = atoi(arg); Log("CMD shadow zones second-eye list fix %d | calls %u, second-view swaps %u", g_szFix.load(), g_szCalls.exchange(0), g_szPre.exchange(0)); return; }
   if (c == "lightz") { g_lightZ = atoi(arg); g_lightZLog = 6; Log("CMD light depth camera %d (bits: 1 depth range camera, 2 depth plane, 4 slot view data; 0 off); calls so far %u", g_lightZ.load(), g_lightZN.exchange(0)); return; }
   if (c == "rects") {   // lab: the frame slot's per-eye rects (render rect +0x284, second rect +0xD34) and light tile fields
     uint8_t* sl = g_lastSlot.load();
@@ -3008,6 +3064,7 @@ static DWORD WINAPI StartThread(void*) {
       void* o = nullptr; bool ok = PatchCallSite(pLq + 16, (void*)&LightQHook, &o); g_origLightQ = (LightQFn)o;
       Log("HOOK light list cull query call at exe+%X %s (-> exe+%X)", (unsigned)(pLq + 16 - g_base), ok ? "in place" : "FAILED", o ? (unsigned)((uint8_t*)o - g_base) : 0);
     } else Log("HOOK light list cull query call NOT installed");
+    SzInstall();
     Sig sFit{"SHADOW_FIT_ARGS", "49 8D 87 88 12 00 00 49 8B 0F 48 8B 91 B8 01 00 00 C5 FA 11 44 24 30 48 8B 8C 24 98 00 00 00 89 4C 24 28 48 89 44 24 20 4C 8D 8C 24 F0 00 00 00 48 89 D9", 0x4087173};
     uint8_t* pFit = FindOnce(sFit);
     if (pFit && pFit[0x36] == 0xE8 && g_camSetFov && g_camSetAspect && g_camSetOffset) {

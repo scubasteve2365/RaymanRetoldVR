@@ -33,7 +33,10 @@ static const char kRbHlsl[] =
 "    uint2 ds; uint2 os; uint own; float nearer; uint filt; uint edge;\n"
 "    float moveThr; float lumThr; float2 srcJit; float2 heldJit; float jitSign; float viz;\n"
 "    uint gapR; uint skySel; float2 mvScale;\n"
-"    uint moveBg; float moveBgR; float2 pad2;\n"
+"    uint moveBg; float moveBgR; uint stale; uint holeMove;\n"
+"    uint mvf; float mvTol; float2 pad3;\n"
+"    row_major float4x4 dstVPd; row_major float4x4 dstInvd;\n"
+"    row_major float4x4 prevEVP; uint selfMove; float selfThr; float2 pad4;\n"
 "};\n"
 "Texture2D<float4> srcColor : register(t0);\n"
 "Texture2D<float> srcDepth : register(t1);\n"
@@ -41,9 +44,12 @@ static const char kRbHlsl[] =
 "Texture2D<float> heldDepth : register(t3);\n"
 "Texture2D<float2> srcMv : register(t4);\n"
 "Texture2D<float2> heldMv : register(t5);\n"
+"Texture2D<float4> prevColor : register(t6);\n"
 "RWTexture2D<uint> map : register(u0);\n"
 "RWTexture2D<float4> outColor : register(u1);\n"
 "RWTexture2D<uint> ownMap : register(u2);\n"
+"RWTexture2D<uint> maskA : register(u3);\n"
+"RWTexture2D<uint> maskB : register(u4);\n"
 "SamplerState lin : register(s0);\n"
 "// How far a texel moved by itself since the engine's last frame (uv): where its camera alone would put it before, against\n"
 "// where the game's motion vector says it was. Rayman's vectors are in clip units: uv change = mv x mvScale.\n"
@@ -114,7 +120,7 @@ static const char kRbHlsl[] =
 "    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
 "    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
 "    uint v = asuint(q.z) & ~1u;\n"
-"    if (own >= 3 && (moveBg ? ObjMoveRel(int2(id), heldJit, heldDepth, heldMv, heldInv, heldPrev) : ObjMove((float2(id) + 0.5 + heldJit * jitSign) / float2(ds), d, heldInv, heldPrev, heldMv[id])) > moveThr) v |= 1;\n"
+"    if ((own >= 3 || selfMove == 3) && (moveBg ? ObjMoveRel(int2(id), heldJit, heldDepth, heldMv, heldInv, heldPrev) : ObjMove((float2(id) + 0.5 + heldJit * jitSign) / float2(ds), d, heldInv, heldPrev, heldMv[id])) > moveThr) v |= 1;\n"
 "    InterlockedMax(ownMap[uint2(p)], v);\n"
 "}\n"
 "[numthreads(16, 16, 1)] void Splat(uint2 id : SV_DispatchThreadID) {\n"
@@ -123,13 +129,13 @@ static const char kRbHlsl[] =
 "    if (d <= 0) return;\n"
 "    float2 n = (float2(id) + 0.5 + srcJit * jitSign) / float2(ds) * 2 - 1; n.y = -n.y;\n"
 "    float4 w = mul(float4(n, d, 1), srcInv); w /= w.w;\n"
-"    float4 c = mul(w, dstVP);\n"
+"    float4 c = mul(w, dstVPd);\n"
 "    if (c.w <= 0) return;\n"
 "    float3 q = c.xyz / c.w;\n"
 "    float2 p = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5) * float2(ds);\n"
 "    if (p.x < 0 || p.y < 0 || p.x >= ds.x || p.y >= ds.y || q.z <= 0) return;\n"
 "    uint v = asuint(q.z) & ~1u;\n"
-"    if (own >= 3 && (moveBg ? ObjMoveRel(int2(id), srcJit, srcDepth, srcMv, srcInv, srcPrev) : ObjMove((float2(id) + 0.5 + srcJit * jitSign) / float2(ds), d, srcInv, srcPrev, srcMv[id])) > moveThr) v |= 1;\n"
+"    if ((own >= 3 || selfMove == 3) && (moveBg ? ObjMoveRel(int2(id), srcJit, srcDepth, srcMv, srcInv, srcPrev) : ObjMove((float2(id) + 0.5 + srcJit * jitSign) / float2(ds), d, srcInv, srcPrev, srcMv[id])) > moveThr) v |= 1;\n"
 "    InterlockedMax(map[uint2(p)], v);\n"
 "}\n"
 "// One depth guess d (or the sky) for the output pixel on ray n, looked up in the held picture (fromOwn) or the drawn eye's.\n"
@@ -137,7 +143,7 @@ static const char kRbHlsl[] =
 "// else there or the spot is outside it. s: where to fetch the colour.\n"
 "float Try2(bool fromOwn, float2 n, float d, bool sky, out float2 s) {\n"
 "    s = 0;\n"
-"    float4 w = mul(float4(n, sky ? 1e-7 : d, 1), dstInv); w /= w.w;\n"
+"    float4 w = mul(float4(n, sky ? 1e-7 : d, 1), fromOwn ? dstInv : dstInvd); w /= w.w;\n"
 "    float4 c = fromOwn ? mul(w, heldVP) : mul(w, srcVP);\n"
 "    if (c.w <= 0) return 1e9;\n"
 "    float3 q = c.xyz / c.w;\n"
@@ -150,6 +156,21 @@ static const char kRbHlsl[] =
 "    if (sky) return sd <= 0 ? 1.0 : 1e9;\n"
 "    if (sd > q.z * nearer || sd * nearer * nearer < q.z) return 1e9;  // reversed Z: larger is nearer\n"
 "    return abs(sd - q.z) / max(q.z, 1e-7);\n"
+"}\n"
+"// Build 88 lab (rbstale 1): is the held picture's thing at depth d on ray n gone? Its point is put in the drawn eye's\n"
+"// picture (this tick). If the drawn eye sees clearly farther there on all 4 texels around it, nothing hid the point\n"
+"// from the drawn eye, so it would show if it were still there: it moved away (the old place of a moving thing).\n"
+"// Needs no motion vectors and no threshold, so it does not depend on how fast the thing moves on screen.\n"
+"bool HeldGone(float2 n, float d) {\n"
+"    float4 w = mul(float4(n, d, 1), dstInv); w /= w.w;\n"
+"    float4 c = mul(w, srcVP);\n"
+"    if (c.w <= 0) return false;\n"
+"    float3 q = c.xyz / c.w;\n"
+"    float2 s = float2(q.x * 0.5 + 0.5, -q.y * 0.5 + 0.5);\n"
+"    if (s.x < 0 || s.x > 1 || s.y < 0 || s.y > 1 || q.z <= 0) return false;\n"
+"    int2 b = clamp(int2(floor(s * float2(ds) - srcJit * jitSign - 0.5)), int2(0, 0), int2(ds) - 2);\n"
+"    float mx = max(max(srcDepth[b], srcDepth[b + int2(1, 0)]), max(srcDepth[b + int2(0, 1)], srcDepth[b + int2(1, 1)]));\n"
+"    return mx * nearer < q.z;  // reversed Z: smaller is farther\n"
 "}\n"
 "[numthreads(16, 16, 1)] void Resolve2(uint2 id : SV_DispatchThreadID) {\n"
 "    if (any(id >= os)) return;\n"
@@ -167,10 +188,48 @@ static const char kRbHlsl[] =
 "    }\n"
 "    bool ownOk = eo < 1e8, drawnOk = ed < 1e8;\n"
 "    float od = asfloat(ko & ~1u), cd = asfloat(kd & ~1u);\n"
+"    // build 88 lab: drop a held pick that is the old place of a moving thing (rbstale), or a moving held pick in a hole (rbholemove)\n"
+"    bool gone = ownOk && ((stale && HeldGone(n, od)) || (holeMove && !drawnOk && (ko & 1)));\n"
+"    if (gone) ownOk = false;\n"
+"    // build 98 lab (rbself 3): things that move by themselves (the game's vectors minus the camera, over moveThr: Rayman\n"
+"    // running) never come from the held picture; where the drawn eye has one, its picture of this tick is used.\n"
+"    if (selfMove == 3 && drawnOk && ((kd & 1) || (ownOk && (ko & 1)))) { if (viz > 2.5) { outColor[id] = (kd & 1) ? float4(1, 0.5, 0, 1) : float4(1, 1, 0, 1); return; } outColor[id] = Fetch(srcColor, sdr); return; }\n"
 "    // The drawn eye where the held picture has nothing valid, where it sees something clearly nearer (moved in front since),\n"
 "    // and for things that move by themselves (own 3).\n"
 "    bool takeDrawn = drawnOk && (!ownOk || cd > od * nearer || (own >= 3 && ((ko & 1) || ((kd & 1) && cd >= od * 0.97))));\n"
-"    if (takeDrawn) { outColor[id] = viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }\n"
+"    // build 91 lab (rbcol t): the held picture is one frame older. Where both pictures show the same surface but its colour\n"
+"    // changed by more than t (an animation, Rayman moving over himself, a flame), take the drawn eye (this tick), so the\n"
+"    // rebuilt frame is not a repeat of the last one. Small differences (the eyes' own shading) keep the held picture.\n"
+"    // build 95 lab (rbself n): moved by itself, found without motion vectors. The drawn eye's surface here is put in the\n"
+"    // drawn eye's OWN last picture (two ticks back, same eye, so the same shading): a colour change of more than selfThr\n"
+"    // there means the thing moved or animated (Rayman, enemies), so the rebuilt eye takes this tick's picture.\n"
+"    // build 96 lab (rbself 2 tol): inside the mask grown from the old place of a moving thing over the drawn eye's surfaces of\n"
+"    // about the same depth (its whole body), take this tick's picture.\n"
+"    if (selfMove == 2 && own && !takeDrawn && drawnOk && maskA[clamp(m, int2(0, 0), int2(ds) - 1)]) { takeDrawn = true; if (viz > 2.5) { outColor[id] = float4(1, 0.5, 0, 1); return; } }\n"
+"    if (selfMove == 1 && !takeDrawn && ownOk && drawnOk && cd * nearer >= od) {\n"
+"        float4 ws = mul(float4(n, cd, 1), dstInvd); ws /= ws.w; float4 cp = mul(ws, prevEVP);\n"
+"        if (cp.w > 0) { float2 sp = float2(cp.x / cp.w * 0.5 + 0.5, -cp.y / cp.w * 0.5 + 0.5);\n"
+"            if (sp.x >= 0 && sp.x <= 1 && sp.y >= 0 && sp.y <= 1) {\n"
+"                float3 ca = FetchF(srcColor, sdr, 0).rgb, cb = FetchF(prevColor, sp, 0).rgb; float3 dd = abs(ca - cb);\n"
+"                if (max(dd.r, max(dd.g, dd.b)) > selfThr) { takeDrawn = true; if (viz > 2.5) { outColor[id] = float4(1, 0.5, 0, 1); return; } } } } }\n"
+"    if (!takeDrawn && lumThr > 0 && ownOk && drawnOk && cd * nearer >= od) {\n"
+"        float3 ca = FetchF(heldColor, so, 0).rgb, cb = FetchF(srcColor, sdr, 0).rgb; float3 dd = abs(ca - cb);\n"
+"        if (max(dd.r, max(dd.g, dd.b)) > lumThr) takeDrawn = true; }\n"
+"    // build 92 lab (rbmvf): the held picture of this eye is the engine's previous frame, which the drawn eye's motion\n"
+"    // vectors point into. So the drawn eye gives this tick's shape and place, and its vector finds the same surface in\n"
+"    // this eye's own last picture: colour with this eye's shading, nothing repeated from the last frame. mvf 2 also\n"
+"    // prefers the drawn shape wherever it is not clearly behind the held one. A colour far from the drawn one (the\n"
+"    // vector led somewhere else) falls back to the drawn colour.\n"
+"    if (mvf >= 2 && !takeDrawn && drawnOk && own && cd * nearer >= od) takeDrawn = true;\n"
+"    if (takeDrawn && mvf && own && viz <= 0) {\n"
+"        int2 st = clamp(int2(sdr * float2(ds) - srcJit * jitSign), int2(0, 0), int2(ds) - 1);\n"
+"        float2 hp = sdr + srcMv[st] * mvScale;\n"
+"        float4 dc = Fetch(srcColor, sdr);\n"
+"        if (hp.x >= 0 && hp.x <= 1 && hp.y >= 0 && hp.y <= 1) {\n"
+"            float4 hc = Fetch(heldColor, hp); float3 dd = abs(hc.rgb - dc.rgb);\n"
+"            outColor[id] = max(dd.r, max(dd.g, dd.b)) < mvTol ? hc : dc; return; }\n"
+"        outColor[id] = dc; return; }\n"
+"    if (takeDrawn) { outColor[id] = (viz > 1.5 && gone) ? float4(1, 1, 0, 1) : viz > 0 ? float4(1, 0, 0, 1) : Fetch(srcColor, sdr); return; }\n"
 "    if (ownOk) { outColor[id] = viz > 0 ? float4(0, 0.8, 0, 1) : Fetch(heldColor, so); return; }\n"
 "    // sky (no depth, so never in a map): valid only where the source picture shows sky there too\n"
 "    if ((skySel & 4) && Try2(false, n, 0, true, s) < 1e8) { outColor[id] = viz > 0 ? float4(0.5, 0, 0, 1) : FetchSky(srcColor, s); return; }\n"
@@ -190,7 +249,7 @@ static const char kRbHlsl[] =
 "            float2 nt = (float2(t2) + 0.5) / float2(ds) * 2 - 1; nt.y = -nt.y;\n"
 "            uint a2 = own ? ownMap[t2] : 0; uint c2 = map[t2];\n"
 "            bool hit = false;\n"
-"            if (a2 && Try2(true, nt, asfloat(a2 & ~1u), false, s) < 1e8) { hit = true; ho[i] = true; hk[i] = asfloat(a2 & ~1u); }\n"
+"            if (a2 && !(holeMove && (a2 & 1)) && !(stale && HeldGone(nt, asfloat(a2 & ~1u))) && Try2(true, nt, asfloat(a2 & ~1u), false, s) < 1e8) { hit = true; ho[i] = true; hk[i] = asfloat(a2 & ~1u); }\n"
 "            else if (c2 && Try2(false, nt, asfloat(c2 & ~1u), false, s) < 1e8) { hit = true; hk[i] = asfloat(c2 & ~1u); }\n"
 "            else if (!a2 && !c2) {\n"
 "                if (own && Try2(true, nt, 0, true, s) < 1e8) { hit = true; ho[i] = true; }\n"
@@ -204,23 +263,48 @@ static const char kRbHlsl[] =
 "    if (pick < 0) { [loop] for (int i3 = 0; i3 < 8; i3++) if (hr[i3] > 0 && hr[i3] < pr) { pr = hr[i3]; pick = i3; } }\n"
 "    if (pick >= 0) { outColor[id] = viz > 0 ? float4(0, 0, 1, 1) : (ho[pick] ? Fetch(heldColor, hs[pick]) : Fetch(srcColor, hs[pick])); return; }\n"
 "    // last resort (nothing valid within reach): the held picture turned to this view\n"
-"    float4 w9 = mul(float4(n, 1e-7, 1), dstInv); w9 /= w9.w;\n"
+"    float4 w9 = mul(float4(n, 1e-7, 1), own ? dstInv : dstInvd); w9 /= w9.w;\n"
 "    float4 c9 = own ? mul(w9, heldVP) : mul(w9, srcVP);\n"
 "    float2 s9 = saturate(float2(c9.x / c9.w * 0.5 + 0.5, -c9.y / c9.w * 0.5 + 0.5));\n"
 "    outColor[id] = viz > 0 ? float4(1, 0, 1, 1) : (own ? Fetch(heldColor, s9) : Fetch(srcColor, s9));\n"
-"}\n";
+"}\n"
+"// build 96 lab: did the drawn eye itself see a change at this rebuilt texel since its own last picture (same eye, no\n"
+"// shading difference)? Its surface here is put in both of its pictures and the colours compared (rbseed t).\n"
+"bool SeedChanged(float2 n, uint2 id) {\n"
+"    uint c = map[id]; if (!c) return false;\n"
+"    float4 w = mul(float4(n, asfloat(c & ~1u), 1), dstInvd); w /= w.w; float4 q1 = mul(w, srcVP), q2 = mul(w, prevEVP);\n"
+"    if (q1.w <= 0 || q2.w <= 0) return false;\n"
+"    float2 u1 = float2(q1.x / q1.w * 0.5 + 0.5, -q1.y / q1.w * 0.5 + 0.5), u2 = float2(q2.x / q2.w * 0.5 + 0.5, -q2.y / q2.w * 0.5 + 0.5);\n"
+"    float3 dd = abs(FetchF(srcColor, u1, 0).rgb - FetchF(prevColor, u2, 0).rgb); return max(dd.r, max(dd.g, dd.b)) > pad4.x;\n"
+"}\n"
+"// build 96 lab: seeds = held texels whose thing is gone (old place of a moving thing), carrying its depth\n"
+"[numthreads(16, 16, 1)] void Seed(uint2 id : SV_DispatchThreadID) {\n"
+"    if (any(id >= ds)) return; uint v = 0; uint a = own ? ownMap[id] : 0;\n"
+"    if (a) { float2 n = (float2(id) + 0.5) / float2(ds) * 2 - 1; n.y = -n.y; if (HeldGone(n, asfloat(a & ~1u)) && SeedChanged(n, id)) v = a & ~1u; }\n"
+"    maskA[id] = v;\n"
+"}\n"
+"#define GROW(SRC, DST, R) { if (any(id >= ds)) return; uint v = SRC[id]; if (!v) { uint c = map[id] & ~1u; if (c) { float d = asfloat(c); [unroll] for (int k = 0; k < 8; k++) { int2 o = int2(k == 0 || k == 1 || k == 7 ? 1 : k == 3 || k == 4 || k == 5 ? -1 : 0, k == 1 || k == 2 || k == 3 ? 1 : k == 5 || k == 6 || k == 7 ? -1 : 0) * R; int2 t = int2(id) + o; if (t.x < 0 || t.y < 0 || t.x >= (int)ds.x || t.y >= (int)ds.y) continue; uint w = SRC[t]; if (w && abs(asfloat(w) - d) <= selfThr * asfloat(w)) { v = c; break; } } } } DST[id] = v; }\n"
+"[numthreads(16, 16, 1)] void G32(uint2 id : SV_DispatchThreadID) GROW(maskA, maskB, 32)\n"
+"[numthreads(16, 16, 1)] void G16(uint2 id : SV_DispatchThreadID) GROW(maskB, maskA, 16)\n"
+"[numthreads(16, 16, 1)] void G8(uint2 id : SV_DispatchThreadID) GROW(maskA, maskB, 8)\n"
+"[numthreads(16, 16, 1)] void G4(uint2 id : SV_DispatchThreadID) GROW(maskB, maskA, 4)\n"
+"[numthreads(16, 16, 1)] void G2(uint2 id : SV_DispatchThreadID) GROW(maskA, maskB, 2)\n"
+"[numthreads(16, 16, 1)] void G1(uint2 id : SV_DispatchThreadID) GROW(maskB, maskA, 1)\n";
 
 struct RbConst {
   float srcInv[16], dstVP[16], dstInv[16], srcVP[16], heldInv[16], heldVP[16], srcPrev[16], heldPrev[16];
   uint32_t ds[2], os[2]; uint32_t own; float nearer; uint32_t filt, edge;
   float moveThr, lumThr, srcJit[2], heldJit[2], jitSign, viz;
   uint32_t gapR, skySel; float mvScale[2];
-  uint32_t moveBg; float moveBgR, pad2[2];
+  uint32_t moveBg; float moveBgR; uint32_t stale, holeMove;
+  uint32_t mvf; float mvTol, pad3[2];
+  float dstVPd[16], dstInvd[16];  // build 94: the rebuilt eye for the drawn-eye path (jitter taken out, rbv2c)
+  float prevEVP[16]; uint32_t selfMove; float selfThr, pad4[2];  // build 95: the drawn eye's own last picture (rbself)
 };
-static_assert(sizeof(RbConst) <= 768, "constants");
+static_assert(sizeof(RbConst) <= 1024, "constants");
 
 // Settings (lab commands in main.cpp: rbown, rbnear, rbfilt, rbviz, rbgap, rbjit, rbmove, rbsky).
-std::atomic<int> g_rbOwn{3};  // build 41: 3 default (+1.3 dB running once the vector sign was fixed).            // 0 drawn eye only (step 4), 1 held picture first (step 5), 3 + moving things (steps 6, 7)
+std::atomic<int> g_rbOwn{1};  // build 89: 1 with rbstale 1 (RE_NOTES "Rebuilt blur on moving Rayman": +12 dB moving, Rayman clean). build 41: 3.  // build 41: 3 default (+1.3 dB running once the vector sign was fixed).            // 0 drawn eye only (step 4), 1 held picture first (step 5), 3 + moving things (steps 6, 7)
 std::atomic<float> g_rbNearer{1.15f};    // reversed Z ratio counted as clearly nearer
 std::atomic<int> g_rbFilt{0};            // build 37: bilinear (Catmull-Rom made the rebuilt frames 10 % sharper than the drawn ones in motion, RE_NOTES "Rebuilt over-sharp"). 0 bilinear, 1 9-tap Catmull-Rom, 2 nearest, 3 5-tap Catmull-Rom
 std::atomic<int> g_rbViz{0};             // 1: colours by source (green held, red drawn, blue gap fill, magenta last resort)
@@ -228,18 +312,25 @@ std::atomic<float> g_rbGapNear{2.0f};    // game units: the nearest thing whose 
 std::atomic<int> g_rbGapMax{192};
 std::atomic<float> g_rbJitSign{1.f};
 std::atomic<int> g_rbMoveBg{0}; std::atomic<float> g_rbMoveBgR{48.f};  // build 76 lab: rbmovebg 0|1 [reach in texels]
-std::atomic<float> g_rbMoveThr{0.01f};  // build 78: 0.01 (RE_NOTES "Rebuilt moving-thing sweep": 0.05 smeared moving things). build 70: 0.05 (0.0015 fired on still scenery and copied the drawn eye's lighting, RE_NOTES "Ghosting audit, build 68"); lab `rbmove 0.0015` = old
+std::atomic<float> g_rbMoveThr{0.001f};  // build 99: 0.001 with rbself 3 (Steve chose B, 2026-12-20). build 78: 0.01 (RE_NOTES "Rebuilt moving-thing sweep": 0.05 smeared moving things). build 70: 0.05 (0.0015 fired on still scenery and copied the drawn eye's lighting, RE_NOTES "Ghosting audit, build 68"); lab `rbmove 0.0015` = old
+std::atomic<float> g_rbV2cX{0.f}, g_rbV2cY{0.f}; std::atomic<int> g_rbV2cLog{0};  // build 93 lab
+std::atomic<int> g_rbMvf{0}; std::atomic<float> g_rbMvTol{0.25f};  // build 92 lab: rbmvf n [tol]
+std::atomic<float> g_rbCol{0.f};  // build 91 lab: rbcol t (0 off)
+std::atomic<int> g_rbSelf{3}; std::atomic<float> g_rbSelfThr{0.06f}, g_rbSeedThr{0.1f};  // build 95 lab: rbself n [t]
+std::atomic<float> g_rbPrev{0.f};  // build 89 lab: rbprev f
+std::atomic<int> g_rbStale{1}, g_rbHoleMove{0};  // build 89: rbstale on by default  // build 88 lab: rbstale 0|1, rbholemove 0|1 (RE_NOTES "Rebuilt blur on moving Rayman")
 std::atomic<int> g_rbSky{2};
 std::atomic<int> g_rbFwdSign{1};         // view z = fwdSign x camera row 2 (set from RBCAM: Streamline fwd against the mod's row 2)
 
 static ID3D12Device* g_dev;
 static ID3D12RootSignature* g_root;
-static ID3D12PipelineState *g_psoClear, *g_psoSplat, *g_psoSplatOwn, *g_psoResolve;
+static ID3D12PipelineState *g_psoClear, *g_psoSplat, *g_psoSplatOwn, *g_psoResolve, *g_psoMask[7];  // build 96: Seed, G32..G1
 static ID3D12DescriptorHeap* g_heap; static UINT g_inc;
 static ID3D12Resource* g_cb; static uint8_t* g_cbMem;
-static ID3D12Resource *g_map, *g_ownMap, *g_out, *g_held[2], *g_heldD[2], *g_heldM[2];  // held picture, depth and motion of each eye
+static ID3D12Resource *g_maskA, *g_maskB;
+static ID3D12Resource *g_map, *g_ownMap, *g_out, *g_held[2], *g_heldD[2], *g_heldM[2], *g_prevE[2];  // build 95: g_prevE = each eye's picture before its held one  // held picture, depth and motion of each eye
 static bool g_failed;
-static float g_heldVP[2][16], g_heldCam[2][16]; static bool g_heldOk[2];
+static float g_heldVP[2][16], g_heldCam[2][16]; static bool g_heldOk[2]; static bool g_prevOk[2];
 static float g_heldJit[2][2];
 static std::atomic<uint64_t> c_rebuilds{0}, c_skipped{0};
 static std::atomic<bool> g_lastOk{false};
@@ -283,16 +374,16 @@ static bool InitGpu(ID3D12Device* dev) {
   HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll");
   auto compile = dc ? (D3DCompileFn)GetProcAddress(dc, "D3DCompile") : nullptr;
   if (!compile) { Log("REBUILD d3dcompiler_47.dll missing"); return false; }
-  const char* names[4] = {"Clear", "Splat", "SplatOwn", "Resolve2"};
-  ID3DBlob* cs[4] = {};
-  for (int i = 0; i < 4; i++) {
+  const char* names[11] = {"Clear", "Splat", "SplatOwn", "Resolve2", "Seed", "G32", "G16", "G8", "G4", "G2", "G1"};
+  ID3DBlob* cs[11] = {};
+  for (int i = 0; i < 11; i++) {
     ID3DBlob* err = nullptr;
     if (FAILED(compile(kRbHlsl, sizeof kRbHlsl - 1, "rebuild", nullptr, nullptr, names[i], "cs_5_0", 0, 0, &cs[i], &err))) {
       Log("REBUILD shader %s: %s", names[i], err ? (const char*)err->GetBufferPointer() : "?"); return false; }
   }
   D3D12_DESCRIPTOR_RANGE r[2] = {};
-  r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 6; r[0].OffsetInDescriptorsFromTableStart = 0;
-  r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 3; r[1].OffsetInDescriptorsFromTableStart = 6;
+  r[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; r[0].NumDescriptors = 7; r[0].OffsetInDescriptorsFromTableStart = 0;
+  r[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; r[1].NumDescriptors = 5; r[1].OffsetInDescriptorsFromTableStart = 7;
   D3D12_ROOT_PARAMETER p[2] = {};
   p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; p[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; p[1].DescriptorTable.NumDescriptorRanges = 2; p[1].DescriptorTable.pDescriptorRanges = r;
@@ -304,8 +395,8 @@ static bool InitGpu(ID3D12Device* dev) {
   auto ser = (HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**))GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature");
   if (!ser || FAILED(ser(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) { Log("REBUILD root signature failed"); return false; }
   if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), __uuidof(ID3D12RootSignature), (void**)&g_root))) return false;
-  ID3D12PipelineState** pso[4] = {&g_psoClear, &g_psoSplat, &g_psoSplatOwn, &g_psoResolve};
-  for (int i = 0; i < 4; i++) {
+  ID3D12PipelineState** pso[11] = {&g_psoClear, &g_psoSplat, &g_psoSplatOwn, &g_psoResolve, &g_psoMask[0], &g_psoMask[1], &g_psoMask[2], &g_psoMask[3], &g_psoMask[4], &g_psoMask[5], &g_psoMask[6]};
+  for (int i = 0; i < 11; i++) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC pd{}; pd.pRootSignature = g_root; pd.CS.pShaderBytecode = cs[i]->GetBufferPointer(); pd.CS.BytecodeLength = cs[i]->GetBufferSize();
     if (FAILED(dev->CreateComputePipelineState(&pd, __uuidof(ID3D12PipelineState), (void**)pso[i]))) { Log("REBUILD pipeline %s failed", names[i]); g_root = nullptr; return false; }
   }
@@ -313,7 +404,7 @@ static bool InitGpu(ID3D12Device* dev) {
   if (FAILED(dev->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void**)&g_heap))) { g_root = nullptr; return false; }
   g_inc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
   D3D12_HEAP_PROPERTIES up{}; up.Type = D3D12_HEAP_TYPE_UPLOAD;
-  D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 768 * 4; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+  D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = 1024 * 4; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1;
   bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
   if (FAILED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, __uuidof(ID3D12Resource), (void**)&g_cb))) { g_root = nullptr; return false; }
   D3D12_RANGE none{0, 0}; g_cb->Map(0, &none, (void**)&g_cbMem);
@@ -376,16 +467,29 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
     g_out = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     for (int k = 0; k < 2; k++) {
       g_held[k] = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); g_heldOk[k] = false;
+      g_prevE[k] = RbTexture(dev, (UINT)cd.Width, cd.Height, cd.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); g_prevOk[k] = false;
       D3D12_RESOURCE_DESC dd = g_rbDepth[e]->GetDesc(), md = g_rbMv[e]->GetDesc();
       g_heldD[k] = RbTexture(dev, (UINT)dd.Width, dd.Height, dd.Format, dd.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       g_heldM[k] = RbTexture(dev, (UINT)md.Width, md.Height, md.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
     g_map = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     g_ownMap = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    g_maskA = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    g_maskB = RbTexture(dev, g_rbW, g_rbH, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     Log("REBUILD output %llux%u format %u, depth map %ux%u", (unsigned long long)cd.Width, cd.Height, (unsigned)cd.Format, g_rbW, g_rbH);
   }
   dev->Release();
-  if (!ok || !g_out || !g_map || !g_ownMap || !g_held[0] || !g_held[1] || !g_heldD[0] || !g_heldD[1] || !g_heldM[0] || !g_heldM[1]) { c_skipped++; return false; }
+  if (!ok || !g_out || !g_map || !g_ownMap || !g_held[0] || !g_held[1] || !g_heldD[0] || !g_heldD[1] || !g_heldM[0] || !g_heldM[1] || !g_prevE[0] || !g_prevE[1] || !g_maskA || !g_maskB) { c_skipped++; return false; }
+  // build 95: keep this eye's last picture and camera (two ticks back) before the held picture is replaced
+  bool prevOk = false; float prevVP[16];
+  if (g_heldOk[e]) {
+    RbBarrier(l, g_prevE[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    CaptureRawCopy(l, g_prevE[e], g_held[e]);
+    RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    RbBarrier(l, g_prevE[e], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    memcpy(prevVP, g_heldVP[e], 64); prevOk = true; g_prevOk[e] = true;
+  }
   // The drawn eye's picture becomes its held picture (source now, held for the rebuild of this eye next tick).
   RbBarrier(l, g_held[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
   CaptureRawCopy(l, g_held[e], eye[e]);
@@ -400,8 +504,17 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
     RbBarrier(l, cp[i][0], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     RbBarrier(l, cp[i][1], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   }
-  const float* v2c = (const float*)(g_rbConst[e] + 32);
+  const float* v2cIn = (const float*)(g_rbConst[e] + 32);
   const float* jit = (const float*)(g_rbConst[e] + 352);
+  // Build 93 lab (rbv2c sx sy): the 0.2 to 0.3 px up/down wobble of the reprojected drawn eye (RE_NOTES "Real Rebuilt
+  // measured") does not follow rbjit, so the jitter may sit inside Streamline's view-to-clip too. Take it out:
+  // row 2 x / y terms minus s * 2 * jitter / render size. rbv2clog n logs the terms of the next n rebuilds.
+  float v2cU[16]; memcpy(v2cU, v2cIn, 64);
+  { float sx = g_rbV2cX.load(), sy = g_rbV2cY.load();
+    if (g_rbW && g_rbH) { v2cU[8] -= sx * 2.f * jit[0] / (float)g_rbW; v2cU[9] -= sy * 2.f * jit[1] / (float)g_rbH; }
+    if (g_rbV2cLog.load() > 0) { g_rbV2cLog--; Log("RBV2C eye %d | v2c row2 %.6f %.6f %.6f %.6f | row0 %.5f %.5f row1 %.5f %.5f | jit %.4f %.4f px | render %ux%u | used %.6f %.6f",
+        e, v2cIn[8], v2cIn[9], v2cIn[10], v2cIn[11], v2cIn[0], v2cIn[1], v2cIn[4], v2cIn[5], jit[0], jit[1], g_rbW, g_rbH, v2cU[8], v2cU[9]); } }
+  const float* v2c = v2cIn;  // build 94: the held-picture path keeps the game's matrix (measured: it needs it)
   const float* mvs = (const float*)(g_rbConst[e] + 360);
   RbConst k{};
   // rbslcam 1: the drawn eye's camera comes from the Streamline constants given with its depth (same frame for sure), and
@@ -424,6 +537,7 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   }
   cams = use;
   float srcVP[16], dstVP[16]; MakeVP(cams[e], v2c, srcVP); MakeVP(cams[o], v2c, dstVP);
+  float srcVPd[16], dstVPd[16]; MakeVP(cams[e], v2cU, srcVPd); MakeVP(cams[o], v2cU, dstVPd);
   if (g_rbDiag.load() > 0) {  // build 29: what the rebuild of the other eye starts from (Steve's RigA Rebuilt pictures came out identical)
     g_rbDiag--;
     float dc = 0, dvp = 0; for (int i = 0; i < 3; i++) { float d = cams[o][12 + i] - cams[e][12 + i]; dc += d * d; }
@@ -435,17 +549,28 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   // The engine's last frame before this one drew the other eye: its camera is what the game's motion vectors start from.
   if (g_heldOk[o]) memcpy(k.srcPrev, g_heldVP[o], 64); else memcpy(k.srcPrev, srcVP, 64);
   if (g_heldOk[e]) memcpy(k.heldPrev, g_heldVP[e], 64); else memcpy(k.heldPrev, dstVP, 64);
-  if (!Inv(srcVP, k.srcInv) || !Inv(dstVP, k.dstInv)) { c_skipped++; return false; }
-  memcpy(k.srcVP, srcVP, 64); memcpy(k.dstVP, dstVP, 64);
+  // Build 89 lab (rbprev f): the camera the game's motion vectors start from, moved by f times this tick's eye offset toward
+  // the eye of the picture (0 = the other eye's last camera, as before; 0.5 = between the eyes; 1 = this eye's own place).
+  // At World size 10 % the eyes are 0.64 game units apart, about 66 px of parallax: if the game's previous camera is not the
+  // other eye, every near still thing looks as if it moved (RE_NOTES "Rebuilt blur on moving Rayman").
+  float pf = g_rbPrev.load();
+  if (pf != 0.f) {
+    float pc[16], vp[16];
+    if (g_heldOk[o]) { memcpy(pc, g_heldCam[o], 64); for (int i = 0; i < 3; i++) pc[12 + i] += pf * (cams[e][12 + i] - cams[o][12 + i]); MakeVP(pc, v2c, vp); memcpy(k.srcPrev, vp, 64); }
+    if (g_heldOk[e]) { memcpy(pc, g_heldCam[e], 64); for (int i = 0; i < 3; i++) pc[12 + i] += pf * (cams[o][12 + i] - cams[e][12 + i]); MakeVP(pc, v2c, vp); memcpy(k.heldPrev, vp, 64); }
+  }
+  if (!Inv(srcVPd, k.srcInv) || !Inv(dstVP, k.dstInv) || !Inv(dstVPd, k.dstInvd)) { c_skipped++; return false; }
+  memcpy(k.srcVP, srcVPd, 64); memcpy(k.dstVP, dstVP, 64); memcpy(k.dstVPd, dstVPd, 64);
   bool own = g_rbOwn.load() > 0 && g_heldOk[o] && Inv(g_heldVP[o], k.heldInv);
   if (own) memcpy(k.heldVP, g_heldVP[o], 64);
   k.own = own ? (uint32_t)g_rbOwn.load() : 0;
   k.ds[0] = g_rbW; k.ds[1] = g_rbH; k.os[0] = (uint32_t)cd.Width; k.os[1] = cd.Height;
-  k.nearer = g_rbNearer; k.filt = (uint32_t)g_rbFilt.load(); k.edge = 0; k.moveThr = g_rbMoveThr; k.lumThr = 0.35f;
+  k.nearer = g_rbNearer; k.filt = (uint32_t)g_rbFilt.load(); k.edge = 0; k.moveThr = g_rbMoveThr; k.lumThr = g_rbCol;
   k.srcJit[0] = jit[0]; k.srcJit[1] = jit[1]; k.heldJit[0] = g_heldJit[o][0]; k.heldJit[1] = g_heldJit[o][1];
   k.jitSign = g_rbJitSign; k.viz = (float)g_rbViz.load(); k.gapR = GapReach(cams[e], cams[o], v2c); k.skySel = (uint32_t)g_rbSky.load();
-  k.mvScale[0] = mvs[0]; k.mvScale[1] = mvs[1]; k.moveBg = (uint32_t)g_rbMoveBg.load(); k.moveBgR = g_rbMoveBgR;
-  memcpy(g_cbMem + 768 * slot, &k, sizeof k);
+  k.mvScale[0] = mvs[0]; k.mvScale[1] = mvs[1]; k.moveBg = (uint32_t)g_rbMoveBg.load(); k.moveBgR = g_rbMoveBgR; k.stale = (uint32_t)g_rbStale.load(); k.mvf = (uint32_t)g_rbMvf.load(); k.mvTol = g_rbMvTol; k.holeMove = (uint32_t)g_rbHoleMove.load();
+  if (prevOk) memcpy(k.prevEVP, prevVP, 64); k.selfMove = (prevOk || g_rbSelf.load() == 2) ? (uint32_t)g_rbSelf.load() : 0; k.selfThr = g_rbSelfThr; k.pad4[0] = g_rbSeedThr;
+  memcpy(g_cbMem + 1024 * slot, &k, sizeof k);
   // Descriptors: t0 drawn colour, t1 drawn depth, t2 held colour, t3 held depth, t4 drawn motion, t5 held motion, u0 map, u1 out, u2 own map.
   D3D12_CPU_DESCRIPTOR_HANDLE h = g_heap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)g_inc * 12 * slot;
   D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -456,14 +581,17 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   sv.Format = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; g_dev->CreateShaderResourceView(g_heldD[he], &sv, h); h.ptr += g_inc;
   sv.Format = DXGI_FORMAT_R16G16_FLOAT; g_dev->CreateShaderResourceView(g_heldM[e], &sv, h); h.ptr += g_inc;
   g_dev->CreateShaderResourceView(g_heldM[he], &sv, h); h.ptr += g_inc;
+  sv.Format = cd.Format; g_dev->CreateShaderResourceView(g_prevE[e], &sv, h); h.ptr += g_inc;
   D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
   uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_map, nullptr, &uv, h); h.ptr += g_inc;
   uv.Format = cd.Format; g_dev->CreateUnorderedAccessView(g_out, nullptr, &uv, h); h.ptr += g_inc;
-  uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_ownMap, nullptr, &uv, h);
+  uv.Format = DXGI_FORMAT_R32_UINT; g_dev->CreateUnorderedAccessView(g_ownMap, nullptr, &uv, h); h.ptr += g_inc;
+  g_dev->CreateUnorderedAccessView(g_maskA, nullptr, &uv, h); h.ptr += g_inc;
+  g_dev->CreateUnorderedAccessView(g_maskB, nullptr, &uv, h);
   RbBarrier(l, g_out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   l->SetComputeRootSignature(g_root);
   l->SetDescriptorHeaps(1, &g_heap);
-  l->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + 768 * slot);
+  l->SetComputeRootConstantBufferView(0, g_cb->GetGPUVirtualAddress() + 1024 * slot);
   D3D12_GPU_DESCRIPTOR_HANDLE gh = g_heap->GetGPUDescriptorHandleForHeapStart(); gh.ptr += (UINT64)g_inc * 12 * slot;
   l->SetComputeRootDescriptorTable(1, gh);
   D3D12_RESOURCE_BARRIER ub[2] = {}; ub[0].Type = ub[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub[0].UAV.pResource = g_map; ub[1].UAV.pResource = g_ownMap;
@@ -473,6 +601,10 @@ bool RbRecord(ID3D12GraphicsCommandList* l, int slot, int e, ID3D12Resource* con
   l->SetPipelineState(g_psoSplat); l->Dispatch(gx, gy, 1);
   if (own) { l->SetPipelineState(g_psoSplatOwn); l->Dispatch(gx, gy, 1); }
   l->ResourceBarrier(2, ub);
+  if (k.selfMove == 2 && own) {  // build 96 lab: seed and grow the moving-thing mask
+    D3D12_RESOURCE_BARRIER all{}; all.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; all.UAV.pResource = nullptr;
+    for (int i = 0; i < 7; i++) { l->SetPipelineState(g_psoMask[i]); l->Dispatch(gx, gy, 1); l->ResourceBarrier(1, &all); }
+  }
   l->SetPipelineState(g_psoResolve); l->Dispatch(((UINT)cd.Width + 15) / 16, (cd.Height + 15) / 16, 1);
   RbBarrier(l, g_out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
   if (writeEye) {
@@ -508,6 +640,15 @@ bool RbCommand(const std::string& c, const std::string& line) {
   else if (c == "rbgap") { g_rbGapNear = a; if (n > 1) g_rbGapMax = (int)b; }
   else if (c == "rbjit") g_rbJitSign = a;
   else if (c == "rbmove") g_rbMoveThr = a;
+  else if (c == "rbstale") g_rbStale = (int)a;
+  else if (c == "rbprev") g_rbPrev = a;
+  else if (c == "rbcol") g_rbCol = a;
+  else if (c == "rbv2c") { g_rbV2cX = a; g_rbV2cY = n > 1 ? b : a; }
+  else if (c == "rbv2clog") g_rbV2cLog = (int)a;
+  else if (c == "rbseed") g_rbSeedThr = a;
+  else if (c == "rbself") { g_rbSelf = (int)a; if (n > 1) g_rbSelfThr = b; }
+  else if (c == "rbmvf") { g_rbMvf = (int)a; if (n > 1) g_rbMvTol = b; }
+  else if (c == "rbholemove") g_rbHoleMove = (int)a;
   else if (c == "rbmovebg") { g_rbMoveBg = (int)a; if (n > 1) g_rbMoveBgR = b; }
   else if (c == "rbsky") g_rbSky = (int)a;
   else if (c == "rbfwd") g_rbFwdSign = a < 0 ? -1 : 1;

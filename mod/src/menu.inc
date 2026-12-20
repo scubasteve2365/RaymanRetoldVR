@@ -20,6 +20,7 @@ struct Settings {
   float stageDist = 2.5f;    // m: the fixed screen for menus and videos (and the lab stage)
   float stageWidth = 2.3f;   // m: about 50 degrees wide at 2.5 m, so all four edges are in view
   float popOut = 1.0f;       // build 62: Screen view Pop-out, 0..1; build 72: 100% by default (Steve, 2026-12-16)
+  int silFix = 1;            // build 90 (Steve 2026-12-18): Silhouette fix, 1 the Screen view draws the tall eye (no 16:9 letterbox), so no ghost copy of the scene in fog or haze; 0 the 16:9 letterbox (lab stageletter)
   int voidGreen = 0;         // build 62: Screen view background, 0 black, 1 green (chroma key)
   int screenMode = 1;        // build 62: 1 3D world, 2 Screen (Auto removed, Steve 2026-12-15). Was: 0 Auto (3D world in play, Screen in menus, loading and videos), 1 3D world (default, Steve 2026-12-05: the UI goes on its panel), 2 Screen
   float depth = 1.0f;        // x eye offsets
@@ -56,6 +57,7 @@ static void SettingsLoad() {
   if (g_set.screenMode == 0) g_set.screenMode = 1;  // build 62: Auto is gone; an old Auto starts as 3D world
   g_set.popOut = std::max(0.f, std::min(1.f, IniF("PopOut", d.popOut)));
   g_set.voidGreen = IniF("ScreenBackground", (float)d.voidGreen) != 0 ? 1 : 0;
+  g_set.silFix = IniF("SilhouetteFix", (float)d.silFix) != 0 ? 1 : 0;
   g_set.depth = std::min(1.0f, IniF("Depth", d.depth));  // build 56: 100% at most
   g_set.worldSize = IniF("WorldSize", d.worldSize);
   g_set.eyeShape = IniF("EyeShape", (float)d.eyeShape) != 0 ? 1 : 0;
@@ -79,7 +81,7 @@ static void SettingsSave() {
   IniW("ScreenDistance", g_set.stageDist); IniW("ScreenWidth", g_set.stageWidth); IniW("GamePicture8", (float)g_set.screenMode); IniW("Depth", g_set.depth); IniW("WorldSize", g_set.worldSize); IniW("EyeShape", (float)g_set.eyeShape); IniW("CameraTurnLocked12", (float)g_set.camLock); IniW("Sharpening", g_set.sharpen); IniW("RayTracedLighting", (float)g_set.rtLight); IniW("Stereo", (float)g_set.stereo);
   IniW("DlssOutputSize", (float)g_set.postScale); IniW("DlssModel", (float)g_set.dlssModel); IniW("Shadows", (float)g_set.shadows); IniW("Fog", (float)g_set.fog); IniW("ReflectionProbes", (float)g_set.refl); IniW("Water101", (float)g_set.water); IniW("MotionTiming30", (float)g_set.tickBlend); IniW("RebuiltMotion", (float)g_set.rbMotion); IniW("RebuiltFilter", (float)g_set.rbFilter);  // build 30: new key, so Smooth is back on for everyone (Steve had Game's left from the build 27 A/B)
   IniW("Resolution12", (float)g_set.resPct);  // key renamed in build 12 so every install starts at 100
-  IniW("PopOut", g_set.popOut); IniW("ScreenBackground", (float)g_set.voidGreen);
+  IniW("PopOut", g_set.popOut); IniW("ScreenBackground", (float)g_set.voidGreen); IniW("SilhouetteFix", (float)g_set.silFix);
   IniW("HudIn3D", (float)g_set.hud3d); IniW("HudSize", g_set.hudSize); IniW("PromptsWhole", (float)g_set.promptsWhole);
   IniW("MenuDistance", g_set.menuDist); IniW("MenuWidth", g_set.menuWidth); IniW("MenuDrop", g_set.menuDrop);
 }
@@ -92,11 +94,13 @@ void StereoPoll() {
   if (g_set.stereo && !CaptureEyeInfo(&w, &h, &f)) return;
   g_stereoApplied = g_set.stereo; AltSet(g_set.stereo == 1 ? 2 : g_set.stereo == 2 ? 5 : 0);
 }
+static void RbTestApply();
 static void SettingsApply() {
   XrSetScreen(g_set.stageDist, g_set.stageWidth);
   g_panelMode = g_set.screenMode;
   { extern std::atomic<int> g_rbMvFix; g_rbMvFix = g_set.rbMotion ? 2 : 1; }
   { extern std::atomic<int> g_rbFilt; g_rbFilt = g_set.rbFilter ? 5 : 0; }
+  RbTestApply();
   g_tickFix = g_set.tickBlend; g_blendAll = g_set.tickBlend;  // the blend call hook goes in from the scheduler hook (code ready)
   g_hud3d = g_set.hud3d == 2;
   HudSetMode(g_set.hud3d == 0);
@@ -104,6 +108,7 @@ static void SettingsApply() {
   XrSetUiPanel(g_set.hud3d != 2, 0, g_set.hudSize);
   g_depth = g_set.depth;
   g_popOut = g_set.popOut;
+  { extern std::atomic<int> g_stageLetter; int want = g_set.silFix ? 0 : 1; if (g_stageLetter.load() != want) { g_stageLetter = want; Log("SILHOUETTE fix %s (16:9 letterbox in Screen view %s)", g_set.silFix ? "On" : "Off", want ? "on" : "off"); } }
   { extern void XrSetVoidGreen(int); XrSetVoidGreen(g_set.voidGreen); }
   g_worldScale = 100.f / g_set.worldSize;
   if (g_camLock != g_set.camLock) { g_camLock = g_set.camLock; g_camLockGrab = 1; }
@@ -212,6 +217,13 @@ static DWORD WINAPI SnapshotThread(void*) {
   Log("SNAP %d: eyes %dx%d, world size %.0f%%, headset rate %.2f Hz, frame period now %.2f Hz, tangents L %.3f %.3f %.3f %.3f R %.3f %.3f %.3f %.3f", n, w, h,
       g_set.worldSize, XrDisplayHz(), XrFramePeriodHz(), g_headTan[0][0], g_headTan[0][1], g_headTan[0][2], g_headTan[0][3],
       g_headTan[1][0], g_headTan[1][1], g_headTan[1][2], g_headTan[1][3]);
+  {  // build 90: the head pose at the snapshot, so the lab can repeat it (posetest); OpenXR orientation x y z w, position m
+    const float* q = g_headPose[0]; float yaw = atan2f(2 * (q[3] * q[1] + q[0] * q[2]), 1 - 2 * (q[1] * q[1] + q[0] * q[0])) * 57.2958f;
+    float sp = 2 * (q[3] * q[0] - q[1] * q[2]); sp = sp > 1 ? 1 : sp < -1 ? -1 : sp; float pitch = asinf(sp) * 57.2958f;
+    Log("SNAP %d head: yaw %.1f pitch %.1f deg (left eye, against the room) | left q %.4f %.4f %.4f %.4f p %.3f %.3f %.3f | right q %.4f %.4f %.4f %.4f p %.3f %.3f %.3f | origin %.3f %.3f %.3f yaw %.3f | view %s, stereo %d",
+        n, yaw, pitch, q[0], q[1], q[2], q[3], q[4], q[5], q[6], g_headPose[1][0], g_headPose[1][1], g_headPose[1][2], g_headPose[1][3], g_headPose[1][4], g_headPose[1][5], g_headPose[1][6],
+        g_origin[0], g_origin[1], g_origin[2], g_originYaw, g_set.screenMode == 2 ? "Screen" : "3D world", g_set.stereo);
+  }
   ScrLogDump(n);
   CaptureGrabEyes(base.c_str());
   const wchar_t* side[2] = {L"_left", L"_right"};
@@ -276,14 +288,29 @@ static DWORD WINAPI MotionCapThread(void*) {
 // ---------------- menu model ----------------
 enum RowKind { kButton, kValue };
 struct Row { const char* label; RowKind kind; int id; };
-enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater, rStereo, rTickBlend, rRbMotion, rMotionCap, rRbFilter, rBdSkip, rBdEye, rBdFit, rPrompts, rPopOut, rVoid };
+// Build 97 test (Steve's headset A/B for the Rebuilt smear on Rayman): each letter sets every Rebuilt knob it touches.
+static const int kRbTestN = 3;
+static const char* kRbTestName[kRbTestN] = {"A current", "B Rayman fix", "C Rayman fix+"};
+static const char* kRbTestCmd[kRbTestN] = {
+  "",
+  "rbself 3;rbmove 0.001",
+  "rbself 3;rbmove 0.0005"};
+static int g_rbTest = 1;  // build 99: B (Rayman fix) by default, Steve 2026-12-20; row off the menu, lab `rbtest n`
+static void HandleCommand(const std::string& line);
+static void RbTestApply() {
+  std::string all = std::string("rbv2c 0 0;rbmvf 0;rbcol 0;rbself 0;rbprev 0;rbown 1;rbstale 1;rbmove 0.01;") + kRbTestCmd[g_rbTest];
+  size_t i = 0;
+  while (i < all.size()) { size_t j = all.find(';', i); if (j == std::string::npos) j = all.size(); if (j > i) HandleCommand(all.substr(i, j - i)); i = j + 1; }
+  Log("RBTEST %s (%s)", kRbTestName[g_rbTest], kRbTestCmd[g_rbTest]);
+}
+enum RowId { rRecenter, rResolution, rClose, rStageDist, rStageWidth, rDepth, rMenuDist, rMenuWidth, rMenuDrop, rReset, rWorldSize, rSnapshot, rScreenMode, rHud3d, rHudSize, rCamLock, rSharpen, rRtLight, rPostScale, rDlssModel, rShadows, rFog, rRefl, rWater, rStereo, rTickBlend, rRbMotion, rMotionCap, rRbFilter, rRbTest, rBdSkip, rBdEye, rBdFit, rPrompts, rPopOut, rVoid, rSilFix };
 struct Tab { const char* name; std::vector<Row> rows; };
 static std::vector<Tab> g_tabs = {
     // Build 62 (Steve's design, 2026-12-15): no Game picture row and no Auto. Two view tabs, each starting with the same
     // View mode row, holding the rows that matter in that mode.
     {"General", {{"Recenter", kButton, rRecenter}, {"Take snapshot", kButton, rSnapshot}, {"Resolution", kValue, rResolution}, {"Sharpening", kValue, rSharpen}, {"Reset to defaults", kButton, rReset}, {"Close menu", kButton, rClose}}},
     {"3D view", {{"View mode", kValue, rScreenMode}, {"World size", kValue, rWorldSize}, {"Camera turns", kValue, rCamLock}, {"Game HUD in 3D", kValue, rHud3d}, {"HUD size", kValue, rHudSize}, {"World prompts", kValue, rPrompts}}},
-    {"Screen view", {{"View mode", kValue, rScreenMode}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"Screen depth", kValue, rDepth}, {"Pop-out", kValue, rPopOut}, {"Background", kValue, rVoid}}},
+    {"Screen view", {{"View mode", kValue, rScreenMode}, {"Screen distance", kValue, rStageDist}, {"Screen size", kValue, rStageWidth}, {"Screen depth", kValue, rDepth}, {"Pop-out", kValue, rPopOut}, {"Background", kValue, rVoid}, {"Silhouette fix", kValue, rSilFix}}},
     // Build 70 (Steve 2026-12-16): Ray traced lighting, Shadows, Fog, Reflection probes and Water rows removed (turning them
     // off breaks things). Ray traced lighting stays on in VR as before; the other four stay the game's own. Lab rtlight / set still work.
     {"Performance", {{"Stereo", kValue, rStereo}, {"DLSS output size", kValue, rPostScale}, {"DLSS model", kValue, rDlssModel}, {"Water", kValue, rWater}}},
@@ -320,6 +347,7 @@ static std::string RowValue(int id) {
     case rStereo: snprintf(b, sizeof b, "%s", g_set.stereo == 1 ? "Rebuilt Stereo" : g_set.stereo == 2 ? "Own Stereo" : "Native"); break;
     case rTickBlend: snprintf(b, sizeof b, "%s", g_set.tickBlend ? "Smooth" : "Game's"); break;
     case rRbMotion: snprintf(b, sizeof b, "%s", g_set.rbMotion ? "Camera only" : "Full"); break;
+    case rRbTest: snprintf(b, sizeof b, "%s", kRbTestName[g_rbTest]); break;
     case rRbFilter: snprintf(b, sizeof b, "%s", g_set.rbFilter ? "Sharp" : "Soft"); break;
     case rPostScale: if (g_set.postScale) snprintf(b, sizeof b, "%d%%", g_set.postScale); else snprintf(b, sizeof b, "Game's (87.5%%)"); break;
     case rDlssModel: snprintf(b, sizeof b, "%s", g_set.dlssModel ? "Older (F)" : "Game's (J)"); break;
@@ -330,6 +358,7 @@ static std::string RowValue(int id) {
     case rScreenMode: snprintf(b, sizeof b, "%s", g_set.screenMode == 2 ? "Screen" : "3D world"); break;
     case rPopOut: snprintf(b, sizeof b, "%d%%", (int)lroundf(g_set.popOut * 100)); break;
     case rVoid: snprintf(b, sizeof b, "%s", g_set.voidGreen ? "Green" : "Black"); break;
+    case rSilFix: snprintf(b, sizeof b, "%s", g_set.silFix ? "On" : "Off"); break;
     case rHud3d: snprintf(b, sizeof b, "%s", g_set.hud3d == 0 ? "Panel" : g_set.hud3d == 1 ? "Hidden" : "In your view"); break;
     case rHudSize: snprintf(b, sizeof b, "%d%% of the screen", (int)lroundf(g_set.hudSize * 100)); break;
     case rPrompts: snprintf(b, sizeof b, "%s", g_set.promptsWhole ? "Whole" : "As the game draws them"); break;
@@ -359,6 +388,7 @@ static std::string RowHelp(int id) {
     case rRbFilter: return "Rebuilt Stereo only. How the in-between picture of each eye is redrawn. Soft blurs it when you move your head, so each eye flickers sharp, soft, sharp. Sharp (new) keeps it close to the drawn picture.";
     case rRbMotion: return "Rebuilt Stereo only. What DLSS is told about movement. Full (default) gives the camera and the movement of things. Camera only leaves out the movement of things, so fast moving things may smear a little.";
     case rTickBlend: return "The game moves things in 60 steps a second. At 72 Hz one frame in six has no step, and the game then leaves every moving thing where it was, so they hitch 12 times a second. Smooth moves them on every frame. Game's is the original.";
+    case rRbTest: return "Test build only. Rebuilt Stereo only. A is the current default. B and C take Rayman (and anything else that moves by itself) from the eye drawn this frame instead of the older picture; C catches slower movement too. Run left and right and tell Claude which letter looks cleanest. Not saved.";
     case rWater: return "The game's water quality (not in the game's own menu). Lowest: flat water that looks the same in both eyes, about 0.4 ms faster a frame. Low and Medium: ripples, but the sparkle on them differs between the eyes. Game's leaves the game's own setting.";
     case rStereo: return "Native: the game's own stereo draws both eyes every frame. Rebuilt Stereo: the game draws one eye a frame, left then right, and the other eye is rebuilt from depth for the same moment (much faster; edges of moving things can show small errors). Changes at once.";
     case rRtLight: return "The game's ray traced lighting. On: richer shading and water reflections. Off: flatter, brighter picture, about 2 ms faster per frame. Changes at once.";
@@ -372,12 +402,13 @@ static std::string RowHelp(int id) {
     }
     case rMotionCap: return "Two seconds after you press A, saves the middle of both eyes on 16 frames in a row, as your headset gets them. Move your head or Rayman while it runs, so I can see noise that only shows in motion. Pictures go to vrlab_snaps.";
     case rSnapshot: return "Saves what each eye sees two seconds after you press A (the menu closes first), so you can show me a problem. The pictures go to the vrlab_snaps folder in the game folder.";
-    case rReset: return "Puts every setting in this menu back to its default: view mode 3D world, HUD on its panel in 3D at 100%, world prompts whole, world size 10%, screen 2.30 m wide at 2.50 m, screen depth 100%, pop-out 100%, background black, resolution 100%, water Lowest, menu 1.10 m wide at 1.20 m.";
+    case rReset: return "Puts every setting in this menu back to its default: view mode 3D world, HUD on its panel in 3D at 100%, world prompts whole, world size 10%, screen 2.30 m wide at 2.50 m, screen depth 100%, pop-out 100%, background black, silhouette fix on, resolution 100%, water Lowest, menu 1.10 m wide at 1.20 m.";
     case rClose: return "Closes this menu. Both sticks held, Insert, or B also close it.";
     case rStageDist: return "How far the screen is from you. The screen is fixed in the room. In 3D world mode the game's menus, pause screen and videos show there too.";
     case rStageWidth: return "How wide the screen is. At the default you can see all four edges; bigger fills more of your view.";
     case rScreenMode: return "3D world: you stand in the game world; the game's HUD, menus, pause screen, loading screens and videos show on a flat panel fixed in front of you. Screen: the game plays on a 16:9 screen in front of you like a stage, with real 3D depth behind and in front of it; menus, loading and videos on it are flat. The 3D view and Screen view tabs hold the settings for each. Recenter moves the panel and screen in front of you.";
     case rPopOut: return "Screen mode only: moves the screen deeper into the game world, so more of the world sits in front of the screen and comes out toward you. 0% keeps the screen at the play area.";
+    case rSilFix: return "Screen mode only. On: removes the pale ghost copy of the scene (a second anchor chain, rock outlines) in fog and underwater haze. The game draws the full headset-shaped picture instead of a 16:9 band with black bars. That costs a little more headset time on the Pimax. Off: the 16:9 band, as before.";
     case rVoid: return "Screen mode only: the colour of the empty room around the screen. Black, or Green (pure green, for cutting the screen out with a chroma key when recording).";
     case rDepth:
       snprintf(b, sizeof b, "Screen mode only: how strong the 3D is on the screen. 0%% is flat, 100%% is natural for the screen size. Move your head to look around the edges. Lower it if far scenery is hard to focus on. Now %d%%.", (int)lroundf(g_set.depth * 100));
@@ -541,6 +572,7 @@ static bool MenuChange(int dir, bool select) {
       case rTickBlend: g_set.tickBlend = !g_set.tickBlend; break;
       case rRbMotion: g_set.rbMotion = !g_set.rbMotion; break;
       case rRbFilter: g_set.rbFilter = !g_set.rbFilter; break;
+      case rRbTest: g_rbTest = (g_rbTest + (dir > 0 ? 1 : kRbTestN - 1)) % kRbTestN; break;
       case rPostScale: PerfCycle(g_set.postScale, kPostV, 8, dir); break;
       case rDlssModel: g_set.dlssModel = !g_set.dlssModel; break;
       case rShadows: PerfCycle(g_set.shadows, kShadowV, 5, dir); break;
@@ -550,6 +582,7 @@ static bool MenuChange(int dir, bool select) {
       case rScreenMode: g_set.screenMode = g_set.screenMode == 2 ? 1 : 2; break;
       case rPopOut: step(g_set.popOut, 0.1f, 0.0f, 1.0f); break;
       case rVoid: g_set.voidGreen = !g_set.voidGreen; break;
+      case rSilFix: g_set.silFix = !g_set.silFix; break;
       case rHud3d: g_set.hud3d = (g_set.hud3d + (dir > 0 ? 1 : 2)) % 3; break;
       case rHudSize: step(g_set.hudSize, 0.05f, 0.4f, 2.0f); break;
       case rBdSkip: g_bdSkip = (g_bdSkip + (dir > 0 ? 1 : kBdCount - 1)) % kBdCount; BdApply(); break;

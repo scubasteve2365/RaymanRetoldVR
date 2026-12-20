@@ -4,7 +4,13 @@
 
 True stereo VR for Rayman Legends Retold. Both eyes are drawn from the same game tick, so there is no alternate-eye shimmer and no warping. You stand inside the game's 3D world, or play it on a big screen with real depth, seated with a gamepad; there are no motion controls. DLSS works in both eyes.
 
-**Download:** see [Releases](../../releases). Version 1.0.1 is for the game update of 18 December 2026 (Steam build 27387622).
+**Download:** see [Releases](../../releases). Version 1.1 is for the game update of 18 December 2026 (Steam build 27387622).
+
+**New in 1.1:**
+- Rebuilt Stereo: Rayman no longer smears when he runs. Things that move on their own (Rayman, characters) now come from the eye the game just drew.
+- Rebuilt Stereo: world prompts (such as "Y Enter") update every frame, so they no longer judder when the camera pans.
+- The green light beams of the underwater spy cameras now match in both eyes.
+- Screen view: new Silhouette fix setting (On by default) removes a faint ghost copy of the scene in fog and haze.
 
 **Support:** Rayman Legends Retold VR is free. If you enjoy it, you can [buy me a coffee](https://buymeacoffee.com/scubasteve2365).
 
@@ -88,6 +94,7 @@ Settings are saved in `RaymanRetoldVR.ini` in the game folder. You never need to
 | Screen depth | How strong the 3D is on the screen. 0% is flat, 100% (the default) is natural for the screen size. Lower it if far scenery is hard to focus on |
 | Pop-out | Moves the screen deeper into the game world, so more of the world comes out toward you. 100% is the default, 0% keeps the screen at the play area |
 | Background | The colour of the empty room around the screen: Black, or Green for cutting the screen out with a chroma key (Virtual Desktop passthrough or recording) |
+| Silhouette fix | On (the default) draws the full eye picture, which removes a faint ghost copy of the scene in fog and haze. Off uses the old 16:9 picture |
 
 ### Performance
 
@@ -145,7 +152,6 @@ In Virtual Desktop use Godlike or Ultra at 72 or 90 Hz. Lower the mod's Resoluti
 - Screen view is still being polished: the picture can look slightly stretched up and down, the camera can lose Rayman on vertical climbs, and world prompts can flicker.
 - Some plants in The Winds of Strange can look lit in one eye and darker in the other. This is the game's own shading, not the mod, and it shows in Native and Rebuilt Stereo alike.
 - After a game update the mod may not know the new game version. The game still starts and VR still works, but the picture stays on the flat screen and some features switch off. The mod menu then says "Game version not known to this mod". Look for a mod update.
-- The green light beams of the spy cameras in the underwater levels can show in one eye only, or point a different way in each eye. A fix is planned.
 - With no headset or no OpenXR runtime, the game simply starts flat on the monitor.
 
 ## Good to know

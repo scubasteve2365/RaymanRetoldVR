@@ -289,6 +289,8 @@ void* HudLastTex(int* w, int* h, int* fmt) {
 
 // eye 1 left, 2 right. inPlay: the game is in a play state with the 3D world shown (the HUD would ride on the head).
 // Returns 0 skip the drawer, 1 draw it as the game does, 2 draw it (redirected; call HudLeave after).
+int AltMode();
+std::atomic<int> g_hudAnyEye{1};  // build 100 lab: `hudeye 0|1`
 int HudEnter(int eye, bool on3D, bool playState, const char* which) {
   bool inPlay = on3D;
   t_inDrawer = true; t_omsets = t_draws = t_swaps = 0;
@@ -304,7 +306,10 @@ int HudEnter(int eye, bool on3D, bool playState, const char* which) {
   if (!on3D) return 1;                   // flat screen, or the HUD set to follow the head: as the game draws it
   if (hide) return 0;
   if (!g_hooked) return 1;
-  if (eye != 1) return 0;  // the right eye draws no UI; the left eye's UI target is swapped for the HUD texture (HookOMSet)
+  // Build 100 lab (hudeye 1): in one eye a tick (Rebuilt, Own) the engine draws one eye a frame, so a left-eye-only panel
+  // got the UI every other frame (36 Hz at 72 Hz: Steve's world prompts judder in panning, HUDSTAT 240 calls in 6.7 s).
+  // With hudeye 1 the drawn eye's UI goes to the panel on every frame.
+  if (eye != 1 && !(g_hudAnyEye.load() && AltMode() >= 1)) return 0;  // the right eye draws no UI; the left eye's UI target is swapped for the HUD texture (HookOMSet)
   if (which[0] == 'm') t_watchUi = true;
   return 1;
 }
